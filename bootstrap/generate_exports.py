@@ -33,6 +33,7 @@ def main():
         definition.append(f'    {name}={"swml_wglMakeCurrent" if name=="wglMakeCurrent" else "forward_"+str(i)} @{ordinal}')
         asm += [f'forward_{i} PROC',f'    jmp QWORD PTR [swml_gl_slots+{i*8}]',f'forward_{i} ENDP',f'resolve_{i} PROC',f'    mov r11d,{i}','    jmp resolve_dispatch',f'resolve_{i} ENDP']
     definition.append('    swml_bootstrap_version')
+    definition.append('    swml_bootstrap_server_v2')  # can start a dedicated server from its swml folder (server_start.h); read from the file
     asm += ['resolve_dispatch PROC FRAME','    sub rsp,0A8h','    .allocstack 0A8h','    .endprolog',
         '    mov [rsp+20h],rcx','    mov [rsp+28h],rdx','    mov [rsp+30h],r8','    mov [rsp+38h],r9',
         '    movaps [rsp+40h],xmm0','    movaps [rsp+50h],xmm1','    movaps [rsp+60h],xmm2','    movaps [rsp+70h],xmm3',

@@ -1,3 +1,9 @@
+4.8.2: Supports the November 28 Stormworks update, including dedicated servers.
+
+4.8.1: Dedicated servers support the new Network Fixes and Physics Fixes features.
+
+4.8.0: Runs dedicated servers natively; signed mod updates; join and password fixes.
+
 4.7.13: Mod setting names are no longer cut off by their value fields.
 
 4.7.12: Readable mod setting names; mod updates wait until SWML is up to date.

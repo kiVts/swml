@@ -7,9 +7,11 @@
 
 #include <windows.h>
 #include <dbghelp.h>
+#include <algorithm>
 #include <atomic>
 #include <cstdio>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -160,10 +162,28 @@ LPTOP_LEVEL_EXCEPTION_FILTER WINAPI set_filter_detour(LPTOP_LEVEL_EXCEPTION_FILT
     return g_game_filter.exchange(f); // keep ours installed; call the game's after ours
 }
 
+// Dumps hold process memory (player names, Steam IDs): at start only the newest kKeepDumps - 1 stay in the logs
+// folder, so with this session's own at most kKeepDumps.
+void prune_dumps()
+{
+    constexpr size_t kKeepDumps = 5;
+    std::vector<std::wstring> dumps;
+    WIN32_FIND_DATAW found{};
+    HANDLE search = FindFirstFileW((std::wstring(log_dir()) + L"\\crash_*.dmp").c_str(), &found);
+    if (search == INVALID_HANDLE_VALUE) return;
+    do {
+        if (!(found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) dumps.emplace_back(found.cFileName);
+    } while (FindNextFileW(search, &found));
+    FindClose(search);
+    std::sort(dumps.begin(), dumps.end()); // crash_YYYYMMDD_HHMMSS: oldest first
+    for (size_t i = 0; i + kKeepDumps <= dumps.size(); ++i) DeleteFileW((std::wstring(log_dir()) + L"\\" + dumps[i]).c_str());
+}
+
 } // namespace
 
 void core_crash_install()
 {
+    prune_dumps();
     GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                        reinterpret_cast<LPCWSTR>(&core_crash_install), &g_self);
     AddVectoredExceptionHandler(1, &vectored);

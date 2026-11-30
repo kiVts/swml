@@ -44,6 +44,9 @@ void Model::reload()
         m.author = ini_str(manifest, L"mod", L"author");
         m.summary = ini_str(manifest, L"mod", L"summary");
         m.multiplayer = ini_str(manifest, L"mod", L"multiplayer", L"local");
+        auto role = swml_manifest::ServerRole::off;
+        try { role = swml_manifest::server_role(manifest); } catch (const std::exception&) {} // an unreadable value: not used
+        m.server = role == swml_manifest::ServerRole::on ? L"on" : role == swml_manifest::ServerRole::data ? L"data" : L"off";
         m.game_data = ini_str(manifest, L"mod", L"game_data");
         m.dll = ini_str(manifest, L"mod", L"dll");
         int def = swml_platform::ini_read_int(manifest, L"mod", L"default_enabled", 1);

@@ -10,6 +10,7 @@
 #include "core_v2.h"
 #include "input_runtime.h"
 #include "multiplayer_gate.h"
+#include "join_notice.h"
 
 #include "resolve.h"
 
@@ -61,6 +62,7 @@ bool g_loop_ok = false;
 BOOL WINAPI swap_detour(HDC dc)
 {
     core_multiplayer_tick();
+    core_join_notice_tick();
     sdk_input::native_present(dc);
     core_v2_pump(SWML_LANE_RENDER);
     void* hdc = dc;
@@ -130,15 +132,19 @@ void drop(std::atomic<std::shared_ptr<const V>>& list, swml_mod* m)
 
 } // namespace
 
-bool core_events_install()
+namespace {
+// Dedicated server: no window, so no SwapBuffers. The core's own tick runs from the server's Steam callback pump,
+// steam_api64!SteamGameServer_RunCallbacks (an export, not a game address).
+using RunCallbacks_t = void(__cdecl*)();
+RunCallbacks_t g_orig_server_callbacks = nullptr;
+void __cdecl server_callbacks_detour()
 {
-    QueryPerformanceFrequency(&g_freq);
-    HMODULE gdi = GetModuleHandleW(L"gdi32.dll");
-    if (!gdi) gdi = LoadLibraryW(L"gdi32.dll");
-    void* swap = gdi ? reinterpret_cast<void*>(GetProcAddress(gdi, "SwapBuffers")) : nullptr;
-    bool present = swap && MH_CreateHook(swap, reinterpret_cast<void*>(&swap_detour), reinterpret_cast<void**>(&g_orig_swap)) == MH_OK;
-    corelog("events: present/frame (gdi32!SwapBuffers) %s", present ? "OK" : "FAILED");
-
+    core_multiplayer_tick();
+    g_orig_server_callbacks();
+}
+// The game-logic thread's clock (resolve.cpp kResolveUpdateLoop), on clients and servers alike.
+void install_loop()
+{
     if (resolve(kResolveUpdateLoop) && addrs().update_loop_ok) {
         g_ret_start = addrs().ret_loop_start;
         g_ret_spin = addrs().ret_loop_spin;
@@ -146,6 +152,35 @@ bool core_events_install()
                                   reinterpret_cast<void**>(&g_orig_clock)) == MH_OK;
     }
     corelog("events: game loop %s", g_loop_ok ? "OK" : "unavailable (loop not recognised)");
+}
+bool install_server_tick()
+{
+    HMODULE steam = GetModuleHandleW(L"steam_api64.dll");
+    void* target = steam ? reinterpret_cast<void*>(GetProcAddress(steam, "SteamGameServer_RunCallbacks")) : nullptr;
+    const bool ok = target && MH_CreateHook(target, reinterpret_cast<void*>(&server_callbacks_detour),
+                                            reinterpret_cast<void**>(&g_orig_server_callbacks)) == MH_OK;
+    corelog("events: dedicated server tick (steam_api64!SteamGameServer_RunCallbacks) %s", ok ? "OK" : "FAILED");
+    corelog("events: present/frame not on a dedicated server (no window)");
+    return ok;
+}
+} // namespace
+
+bool core_events_install()
+{
+    QueryPerformanceFrequency(&g_freq);
+    if (core_dedicated_server()) {
+        const bool tick = install_server_tick();
+        install_loop();
+        core_v2_available(g_loop_ok, false);
+        return tick;
+    }
+    HMODULE gdi = GetModuleHandleW(L"gdi32.dll");
+    if (!gdi) gdi = LoadLibraryW(L"gdi32.dll");
+    void* swap = gdi ? reinterpret_cast<void*>(GetProcAddress(gdi, "SwapBuffers")) : nullptr;
+    bool present = swap && MH_CreateHook(swap, reinterpret_cast<void*>(&swap_detour), reinterpret_cast<void**>(&g_orig_swap)) == MH_OK;
+    corelog("events: present/frame (gdi32!SwapBuffers) %s", present ? "OK" : "FAILED");
+
+    install_loop();
     core_v2_available(g_loop_ok, present);
     return present;
 }

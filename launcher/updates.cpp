@@ -1,12 +1,15 @@
-// Mod index + update downloads. Portable: HTTPS/SHA-256/staging go through swml_platform;
-// the index format, URL allowlist (https://github.com/ only), SHA-256 verification and size
-// limits are unchanged from the Win32 launcher.
+// Mod index + update downloads. Portable: HTTPS/SHA-256/staging go through swml_platform.
+// The index is accepted only with a valid Ed25519 signature (index_key.h); every package is then pinned by the
+// SHA-256 the index lists, and downloads come only from https://github.com/kiVts/.
 #include "updates.h"
+#include "ed25519.h"
+#include "index_key.h"
 #include "management.h"
 #include "platform.h"
 #include "mod_manifest.h"
 #include "json.h"
 #include "zip.h"
+#include <cctype>
 #include <filesystem>
 #include <fstream>
 #include <stdexcept>
@@ -20,12 +23,16 @@ namespace swml_updates {
 namespace {
 namespace fs = std::filesystem;
 constexpr std::string_view kAllowedPrefix = "https://github.com/";
+// downloads come only from this account's repositories (the owner part compares without case, as GitHub does)
+constexpr std::string_view kAllowedOwner = "https://github.com/kivts/";
 constexpr size_t kIndexLimit = 1024 * 1024, kPackageLimit = 128ull * 1024 * 1024;
 
 [[noreturn]] void fail(const std::string& message) { throw std::runtime_error(message); }
 
 bool allowed_url(std::string_view url) {
-    if (!url.starts_with(kAllowedPrefix) || url.size() == kAllowedPrefix.size() || url.size() > 512) return false;
+    if (url.size() <= kAllowedOwner.size() || url.size() > 512 || !url.starts_with(kAllowedPrefix)) return false;
+    for (size_t i = kAllowedPrefix.size(); i < kAllowedOwner.size(); ++i)
+        if (char(tolower(static_cast<unsigned char>(url[i]))) != kAllowedOwner[i]) return false;
     for (unsigned char c : url) if (c <= 32 || c >= 127 || c == '\\') return false;
     return true;
 }
@@ -65,6 +72,10 @@ Index parse_index(std::string_view json) {
         index.loader_sha256 = loader->text("sha256");
         if ((!index.loader_download_url.empty() || !index.loader_sha256.empty()) &&
             (!allowed_url(index.loader_download_url) || !sha256_text(index.loader_sha256))) fail("index has an invalid loader download");
+        index.loader_server_url = loader->text("server_download_url");
+        index.loader_server_sha256 = loader->text("server_sha256");
+        if ((!index.loader_server_url.empty() || !index.loader_server_sha256.empty()) &&
+            (!allowed_url(index.loader_server_url) || !sha256_text(index.loader_server_sha256))) fail("index has an invalid server download");
     }
     auto* mods = root.find("mods");
     if (!mods || !mods->is_object()) fail("index has no mods object");
@@ -83,7 +94,7 @@ Index parse_index(std::string_view json) {
         if (auto* obsolete = value.find("obsolete")) entry.obsolete = obsolete->is_bool() && obsolete->boolean();
         if (!swml_manifest::valid_id(id)) fail("index has an invalid mod id: " + id);
         if (!swml_version::parse(entry.version)) fail(id + ": invalid version in index");
-        if (!allowed_url(entry.url)) fail(id + ": index URL must be on https://github.com/");
+        if (!allowed_url(entry.url)) fail(id + ": index URL must be on https://github.com/kiVts/");
         if (!sha256_text(entry.sha256)) fail(id + ": invalid SHA-256 in index");
         if (auto* api = value.find("api")) {
             if (!api->is_number() || api->number() < 1 || api->number() > 65535 || api->number() != double(uint32_t(api->number()))) fail(id + ": invalid api in index");
@@ -103,7 +114,7 @@ bool newer(const std::string& offered, const std::string& installed) {
 std::string sha256_hex(std::string_view bytes) { return swml_platform::sha256_hex(bytes); }
 
 std::string https_get(const std::string& url, size_t limit) {
-    if (!allowed_url(url)) fail("refused download from outside https://github.com/");
+    if (!allowed_url(url)) fail("refused download from outside https://github.com/kiVts/");
     return swml_platform::https_get(url, limit);
 }
 
@@ -137,8 +148,29 @@ void install_package(const std::wstring& root, const Entry& entry, std::string_v
     if (!swml_manager::install(root, folder, swml_manifest::wide(entry.id), why)) fail(swml_manifest::utf8(why));
 }
 
+void verify_index(std::string_view text, std::string_view signature_hex, const uint8_t* public_key) {
+    while (!signature_hex.empty() && (signature_hex.back() == '\n' || signature_hex.back() == '\r' || signature_hex.back() == ' '))
+        signature_hex.remove_suffix(1);
+    uint8_t signature[64];
+    auto nibble = [](char c) { return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1; };
+    if (signature_hex.size() != 128) fail("the mod index has no valid signature");
+    for (size_t i = 0; i < 64; ++i) {
+        const int hi = nibble(signature_hex[2 * i]), lo = nibble(signature_hex[2 * i + 1]);
+        if (hi < 0 || lo < 0) fail("the mod index has no valid signature");
+        signature[i] = uint8_t(hi * 16 + lo);
+    }
+    if (!ed25519::verify(signature, text, public_key ? public_key : kIndexPublicKey))
+        fail("the mod index signature does not match; the index was refused");
+}
+
+std::string fetch_index_text() {
+    std::string text = https_get(kIndexUrl, kIndexLimit);
+    verify_index(text, https_get(kIndexSignatureUrl, 1024));
+    return text;
+}
+
 bool fetch_index(Index& index, std::wstring& error) {
-    return guarded(error, [&] { index = parse_index(https_get(kIndexUrl, kIndexLimit)); });
+    return guarded(error, [&] { index = parse_index(fetch_index_text()); });
 }
 
 bool update_mod(const std::wstring& root, const Entry& entry, std::wstring& error) {

@@ -165,14 +165,41 @@ std::string https_get(const std::string& url, size_t limit)
                                  WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
     if (!session) fail(utf8(last_error("WinHttpOpen")));
     WinHttpSetTimeouts(session.get(), 10000, 10000, 15000, 30000);
+    // HTTPS redirects only (never to plain HTTP)
+    DWORD redirects = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
+    WinHttpSetOption(session.get(), WINHTTP_OPTION_REDIRECT_POLICY, &redirects, sizeof redirects);
     Internet connection(WinHttpConnect(session.get(), host.c_str(), parts.nPort, 0));
     if (!connection) fail(utf8(last_error("connecting")));
-    Internet request(WinHttpOpenRequest(connection.get(), L"GET", path.c_str(), nullptr, WINHTTP_NO_REFERER,
-                                        WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE));
-    if (!request) fail(utf8(last_error("opening the request")));
-    if (!WinHttpSendRequest(request.get(), WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0))
+    // Certificates are checked for revocation. A revoked certificate fails; when the revocation server can't be
+    // reached (offline lists, Wine), the request is repeated without the check, as browsers do.
+    struct Secure { DWORD flags = 0; };
+    auto on_secure_failure = [](HINTERNET, DWORD_PTR context, DWORD, LPVOID info, DWORD size) {
+        if (context && info && size >= sizeof(DWORD)) reinterpret_cast<Secure*>(context)->flags |= *static_cast<DWORD*>(info);
+    };
+    Internet request;
+    for (bool revocation : {true, false}) {
+        request.reset(WinHttpOpenRequest(connection.get(), L"GET", path.c_str(), nullptr, WINHTTP_NO_REFERER,
+                                         WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE));
+        if (!request) fail(utf8(last_error("opening the request")));
+        Secure secure;
+        DWORD_PTR context = reinterpret_cast<DWORD_PTR>(&secure);
+        WinHttpSetOption(request.get(), WINHTTP_OPTION_CONTEXT_VALUE, &context, sizeof context);
+        WinHttpSetStatusCallback(request.get(), on_secure_failure, WINHTTP_CALLBACK_FLAG_SECURE_FAILURE, 0);
+        if (revocation) {
+            DWORD feature = WINHTTP_ENABLE_SSL_REVOCATION;
+            WinHttpSetOption(request.get(), WINHTTP_OPTION_ENABLE_FEATURE, &feature, sizeof feature);
+        }
+        if (WinHttpSendRequest(request.get(), WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
+            WinHttpReceiveResponse(request.get(), nullptr))
+            break;
+        const DWORD error = GetLastError();
+        const bool unreachable = (secure.flags & WINHTTP_CALLBACK_STATUS_FLAG_CERT_REV_FAILED) &&
+                                 !(secure.flags & ~WINHTTP_CALLBACK_STATUS_FLAG_CERT_REV_FAILED);
+        if (revocation && error == ERROR_WINHTTP_SECURE_FAILURE && unreachable) continue;
+        if (secure.flags & WINHTTP_CALLBACK_STATUS_FLAG_CERT_REVOKED) fail("the server's certificate has been revoked");
+        SetLastError(error);
         fail(utf8(last_error("sending the request")));
-    if (!WinHttpReceiveResponse(request.get(), nullptr)) fail(utf8(last_error("receiving the response")));
+    }
     DWORD status = 0, status_size = sizeof(status);
     if (!WinHttpQueryHeaders(request.get(), WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
                              WINHTTP_HEADER_NAME_BY_INDEX, &status, &status_size, WINHTTP_NO_HEADER_INDEX))

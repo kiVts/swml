@@ -10,6 +10,7 @@ namespace swml_launcher {
 
 struct Mod {
     std::wstring id, dir, name, version, author, summary, multiplayer, game_data, dll, status, status_time, readme;
+    std::wstring server; // [mod] server: on | data | off (dedicated server role; absent = off)
     std::wstring problem;
     bool enabled = true;
 };

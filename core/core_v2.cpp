@@ -47,6 +47,10 @@ std::deque<Pending> g_events;
 std::unordered_map<std::string, Service> g_services;
 std::deque<Outgoing> g_outgoing;
 std::set<std::string> g_peers;
+// Topics mods published locally: a peer's network message can't use one, so a subscriber of a local topic never gets
+// another layout (swml_network_message) from a peer. Bounded: a mod publishes only its own names.
+std::set<std::string> g_local_topics;
+constexpr size_t kMaxLocalTopics = 4096;
 swml_mod* g_provider_owner = nullptr;
 swml_handle g_provider = 0, g_next = 1;
 uint64_t g_bytes = 0, g_callbacks = 0, g_rejected = 0, g_failures = 0;
@@ -181,6 +185,7 @@ swml_result publish(swml_mod* m, const char* topic, const void* data, uint32_t s
     std::lock_guard lock(g_mutex);
     if (!owner_ok(m) || !owned_name(m, topic)) return SWML_DENIED;
     if (!(capabilities() & SWML_CAP_GAME_LOOP)) return SWML_UNAVAILABLE;
+    if (g_local_topics.size() < kMaxLocalTopics) g_local_topics.insert(topic);
     return queue_event(m, nullptr, m->id.c_str(), topic, data, size);
 }
 swml_result schedule(swml_mod* m, uint32_t lane, uint64_t delay, uint64_t period,
@@ -394,6 +399,7 @@ swml_result transport_receive(swml_mod* m, swml_handle handle, const swml_peer* 
         size > SWML_NET_MAX_PAYLOAD || (size && !data)) return SWML_INVALID;
     std::lock_guard lock(g_mutex);
     if (!provider_ok(m, handle)) return SWML_DENIED;
+    if (g_local_topics.contains(topic)) return SWML_DENIED;
     if (!g_peers.contains(peer_key(*peer))) return SWML_UNAVAILABLE;
     swml_network_message message{}; message.peer = *peer; message.data_size = size;
     if (size) memcpy(message.data, data, size);

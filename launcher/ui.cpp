@@ -60,6 +60,13 @@ std::wstring trim(std::wstring s)
     return s.substr(begin, s.find_last_not_of(L" \t\r\n") - begin + 1);
 }
 
+// [mod] server: what of the mod a dedicated server (server64.exe) uses.
+const char* server_text(const std::wstring& role)
+{
+    if (role == L"on") return "runs on it";
+    if (role == L"data") return "game data only";
+    return "not used";
+}
 const char* mp_text(const std::wstring& mp)
 {
     if (mp == L"both_or_host" || mp == L"Both or host only") return "Both or host only";
@@ -1130,6 +1137,7 @@ int run(const std::wstring& root, const std::wstring& game_cmd)
                         ImGui::Text("%s   v%s%s", u8(m.name).c_str(), u8(m.version).c_str(),
                                     m.author.empty() ? "" : ("   by " + u8(m.author)).c_str());
                         ImGui::Text("Multiplayer: %s", mp_text(m.multiplayer));
+                        ImGui::Text("Dedicated server: %s", server_text(m.server));
                         ImGui::Text("Last run: %s%s", u8(m.status).c_str(),
                                     m.status_time.empty() ? "" : ("  (" + u8(m.status_time) + ")").c_str());
                         if (!m.problem.empty()) {

@@ -58,7 +58,7 @@ swml_result setting_write(swml_mod* m, const wchar_t* section, const wchar_t* ke
     auto valid = [](const wchar_t* s) { return s && *s && wcsnlen_s(s, 256) < 256 && !wcspbrk(s, L"\r\n[]="); };
     if (!valid(section) || !valid(key) || !value || wcsnlen_s(value, 32767) >= 32767 || wcspbrk(value, L"\r\n")) return SWML_INVALID;
     if (!registered(m)) return SWML_DENIED;
-    try {swml_settings_store::set(m->dir,section,key,value);return SWML_OK;}catch(...){return SWML_IO_ERROR;}
+    try {core_settings_set(m,section,key,value,nullptr);return SWML_OK;}catch(...){return SWML_IO_ERROR;}
 }
 swml_result command_register(swml_mod* m, const char* name, const char* help, swml_callback callback, void* context, swml_handle* out) {
     if (out) *out = 0;

@@ -10,13 +10,15 @@
 // Native Linux: the same UI runs natively (SDL3, Wayland or X11). Play hands the game command to
 // swml_proton.sh, which runs "swml.exe --run <game command>" inside the game's Proton prefix.
 //
-// Headless modes (no window): --run [game command], --doctor [path], --rollback <id>.
+// Headless modes (no window): --run [game command], --doctor [path], --rollback <id>. Dedicated servers have their
+// own tool, dedicated_setup.exe (dedicated.h).
 #include "platform.h"
 #include "launcher_model.h"
 #include "management.h"
 #include "ui.h"
 #ifdef _WIN32
 #include "runner.h"
+#include <windows.h>
 #endif
 #include "swml_v2.h"
 
@@ -42,6 +44,7 @@ int run_headless(const std::wstring& root, const std::wstring& game_cmd, bool wi
     }
     return result.code < 0 ? 1 : result.code;
 }
+
 }
 #endif
 

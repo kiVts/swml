@@ -146,9 +146,12 @@ endif()
 
 # --- in-game core + startup bootstrap (Windows, generated headers required) ------------------------------
 if(SWML_BUILD_CORE AND WIN32 AND MSVC)
-  if(NOT EXISTS "${SWML_GAME_DATA_DIR}/native_ui_signatures.h")
-    message(FATAL_ERROR "SWML_GAME_DATA_DIR also needs native_ui_signatures.h")
-  endif()
+  # The game builds' tables are in sdk/; the dedicated server's generated tables (port_server_*.h) come from here.
+  foreach(header port_server_table.h port_server_sigs.h port_server_fields.h port_server_wrap.h)
+    if(NOT EXISTS "${SWML_GAME_DATA_DIR}/${header}")
+      message(FATAL_ERROR "SWML_GAME_DATA_DIR needs ${header}")
+    endif()
+  endforeach()
   set(SWML_DEFS WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
   set(SWML_OPTS /W4 /permissive- /utf-8)
 
@@ -159,6 +162,7 @@ if(SWML_BUILD_CORE AND WIN32 AND MSVC)
     core/core_v2.cpp
     core/core_v3.cpp
     core/core_v4.cpp
+    core/core_settings.cpp
     core/world_context.cpp
     core/input_runtime.cpp
     core/native_input.cpp
@@ -166,6 +170,8 @@ if(SWML_BUILD_CORE AND WIN32 AND MSVC)
     core/native_ui.cpp
     core/status_display.cpp
     core/multiplayer_gate.cpp
+    core/join_notice.cpp
+    core/join_dialog.cpp
     core/log_sessions.cpp
     core/core_port.cpp
     sdk/port_runtime.cpp)
@@ -193,6 +199,19 @@ if(SWML_BUILD_CORE AND WIN32 AND MSVC)
     swml_brand_icon(swml_startup_setup) # the S icon on the installer
     target_compile_definitions(swml_startup_setup PRIVATE ${SWML_DEFS})
     target_compile_options(swml_startup_setup PRIVATE ${SWML_OPTS})
+    # dedicated_setup.exe: SWML for a dedicated server (launcher/dedicated.h), next to this build's swml_core.dll
+    # and opengl32.dll in the release's dedicated_server folder.
+    add_executable(dedicated_setup launcher/dedicated_main.cpp launcher/dedicated.cpp launcher/management.cpp
+      launcher/updates.cpp launcher/zip.cpp ${SWML_PLATFORM_DESKTOP})
+    target_include_directories(dedicated_setup PRIVATE sdk launcher)
+    target_link_libraries(dedicated_setup PRIVATE swml_platform_core libdeflate_static winhttp bcrypt ole32 shell32)
+    swml_brand_icon(dedicated_setup)
+    target_compile_definitions(dedicated_setup PRIVATE ${SWML_DEFS})
+    target_compile_options(dedicated_setup PRIVATE ${SWML_OPTS})
+    # Run from download or server folders: system DLL imports come from System32 only, never from their own folder.
+    foreach(exe swml swml_startup_setup dedicated_setup)
+      target_link_options(${exe} PRIVATE /DEPENDENTLOADFLAG:0x800)
+    endforeach()
     target_compile_definitions(swml PRIVATE SWML_STARTUP_LOADER=1)
     target_compile_definitions(swml_core PRIVATE SWML_STARTUP_LOADER=1)
   endif()
@@ -267,7 +286,7 @@ if(WIN32 AND MSVC)
 file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/launcher/loader_version.h" version_line REGEX "^#define SWML_LOADER_VERSION")
 string(REGEX MATCH "[0-9]+\.[0-9]+\.[0-9]+" SWML_RELEASE_VERSION "${version_line}")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/launcher/loader_version.h")
-foreach(binary swml swml_core swml_bootstrap swml_startup_setup)
+foreach(binary swml swml_core swml_bootstrap swml_startup_setup dedicated_setup)
   if(TARGET ${binary})
     swml_version_info(${binary} PRODUCT "Stormworks Mod Loader" DESCRIPTION "Stormworks Mod Loader ${binary}" VERSION ${SWML_RELEASE_VERSION})
   endif()
