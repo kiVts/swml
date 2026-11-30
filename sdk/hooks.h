@@ -8,10 +8,17 @@
 // swml_mod_init (swml_sdk.cpp) runs every registered install(); install() calls hook_api() /
 // hook_game() / hook_address() and returns false on failure. needs_known_build=true parts are
 // skipped when the running exe isn't the build their fixed addresses came from.
+//
+// A part can run on one side only (dedicated servers, game.h dedicated_server()):
+//   static HookRegistrar reg{{"spawn screen", false, &install, HookSide::client}};
+// client parts are skipped in a dedicated server (no screen, input or local player), server parts in the game client.
+// Skipped parts don't count against the mod's "OK".
+enum class HookSide { both, client, server };
 struct HookDef {
     const char* name;
     bool needs_known_build;
     bool (*install)();
+    HookSide side = HookSide::both;
 };
 
 struct HookRegistrar {
@@ -21,3 +28,7 @@ struct HookRegistrar {
 bool hook_api(const wchar_t* module, const char* proc, void* detour, void** original);
 bool hook_address(uintptr_t target, void* detour, void** original); // address found at runtime
 bool hook_game(uintptr_t ghidra_address, void* detour, void** original); // fixed address, known build only
+// Transparent wrappers forward every argument and preserve the native return value.
+// Any object fields the wrapper itself accesses still need game_field().
+uintptr_t game_live_wrap(uintptr_t ghidra_address);
+bool hook_game_wrap(uintptr_t ghidra_address, void* detour, void** original);

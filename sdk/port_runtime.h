@@ -27,6 +27,12 @@ enum class PortFieldLookup { found, unresolved, not_covered };
 // above it moves with them when both resolved and moved by the same amount (nothing was inserted between them).
 // not_covered: the data has no anchor on one side (another data set may know more).
 PortFieldLookup port_field_lookup(const std::vector<PortField>& fields, const char* owner, uint32_t original, uint32_t* out);
+// A mod on the loader's data (core) with its own anchors read from the same running game (own): the core's answer when
+// it has one; where the core has no anchor on one side, the own data's rule; where the core can't trust its bracket
+// (an older loader whose anchors around the offset moved differently), only an own anchor of exactly that offset. An
+// anchor of the core's own for that offset that it can't trust (its sites disagree) is never overridden.
+PortFieldLookup port_field_lookup_layered(const std::vector<PortField>& core, const std::vector<PortField>& own,
+                                          const char* owner, uint32_t original, uint32_t* out);
 
 // Build identities of the data compiled into this binary.
 struct PortDataInfo {

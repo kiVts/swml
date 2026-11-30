@@ -1,12 +1,18 @@
 cmake_minimum_required(VERSION 3.24)
-project(swml_sdk VERSION 4.5.0 LANGUAGES C CXX)
+project(swml_sdk VERSION 4.8.0 LANGUAGES C CXX)
 # The mod SDK (swml_modsdk/swml_lookup + swml_add_mod) targets the Windows game: MSVC x64 and the
 # generated per-build headers are required. On other platforms (native Linux launcher, mingw
 # cross-checks) it is skipped; the launcher itself doesn't link it.
 set(SWML_GAME_DATA_DIR "${CMAKE_CURRENT_SOURCE_DIR}" CACHE PATH "Folder with port_table.h and port_sigs.h (generated)")
+# The game's tables ship in this folder; a SWML_GAME_DATA_DIR without them (the loader's, which holds only the
+# dedicated server's tables) falls back to these.
+set(_swml_tables "${SWML_GAME_DATA_DIR}")
+if(NOT EXISTS "${_swml_tables}/port_table.h")
+  set(_swml_tables "${CMAKE_CURRENT_SOURCE_DIR}")
+endif()
 if(WIN32 AND MSVC AND CMAKE_SIZEOF_VOID_P EQUAL 8 AND
-   EXISTS "${SWML_GAME_DATA_DIR}/port_table.h" AND EXISTS "${SWML_GAME_DATA_DIR}/port_sigs.h" AND
-   EXISTS "${SWML_GAME_DATA_DIR}/port_fields.h")
+   EXISTS "${_swml_tables}/port_table.h" AND EXISTS "${_swml_tables}/port_sigs.h" AND
+   EXISTS "${_swml_tables}/port_fields.h")
   set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
   if(NOT TARGET swml_lookup)
     add_library(swml_lookup STATIC resolve.cpp)

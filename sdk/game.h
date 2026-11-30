@@ -7,6 +7,11 @@ bool game_build_matches(); // fixed addresses usable: the original build, or a p
 uintptr_t game_base();
 uint32_t game_build();     // the running exe's PE timestamp
 bool game_build_ported();  // running a translated build (offsets that changed must use the new values)
+// Running in a dedicated server (server64.exe; swml_api host_info): no screen, no input, no local player. Game
+// addresses and fields there come only from the loader's server port data: game_live() and game_field() return 0 for
+// what it doesn't map (a part needing it is "not ported to dedicated servers yet", not a fault), and without it
+// needs_known_build parts are skipped. Client port data is never used on a server. Steam: steam_host.h.
+bool dedicated_server();
 
 
 // The mod's struct offsets were checked against this build (call from a ModSetup, before hooks install).
@@ -15,7 +20,12 @@ void mod_ported_to(uint32_t build_timestamp);
 uintptr_t game_live(uintptr_t ghidra_address);
 // Same, for addresses that may legitimately be gone from a ported build: 0 without logging a port miss.
 uintptr_t game_live_if_mapped(uintptr_t ghidra_address);
+// Game code a part needs isn't available on this build in a form it can use, found some way other than an address
+// lookup (an exact-build gate without rows for this build, a byte check that failed): logged and counted like a
+// game_live() miss. On a game client the part is then a fault; on a dedicated server it is "not ported yet".
+void game_code_missing(const char* what);
 uintptr_t game_live_native(uintptr_t sig_build_address);
+uintptr_t game_live_server_native(uint32_t key_build, uintptr_t server_address);
 uintptr_t game_ghidra(uintptr_t live);
 
 template <typename T = void*>

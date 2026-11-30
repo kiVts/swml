@@ -17,6 +17,18 @@ enum class Align { Left, Center, Right };
 bool begin(int window_width, int window_height); // false if GL isn't usable (the reason is logged once)
 void end();
 
+// Clip subsequent primitives to a rectangle in window pixels. Ends at clear_clip() or end().
+void set_clip(float x, float y, float w, float h);
+void clear_clip();
+
+struct ImagePoint { float x, y; };
+struct ImageRegion { float u0 = 0, v0 = 0, u1 = 1, v1 = 1; };
+// Upload and draw an RGBA image in the current OpenGL context, between begin() and end().
+uint32_t upload_image(int width, int height, const uint8_t* rgba, bool repeat = false);
+void image_quad(uint32_t texture, ImagePoint top_left, ImagePoint top_right, ImagePoint bottom_left, ImagePoint bottom_right,
+                ImageRegion region = {}, Color tint = rgb(0xffffff));
+void image(uint32_t texture, float x, float y, float w, float h, ImageRegion region = {}, Color tint = rgb(0xffffff));
+
 // A rounded rectangle, with an optional inner border.
 void rect(float x, float y, float w, float h, float radius, Color fill, float border = 0.0f, Color border_color = {});
 // A soft shadow around a rounded rectangle, blurred over `blur` pixels.

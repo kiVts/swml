@@ -47,6 +47,32 @@ typedef struct swml_port_info {
 typedef struct swml_port_range { uint32_t old_rva, size, new_rva; } swml_port_range; /* new_rva ~0u: known, not found */
 typedef struct swml_port_field { char owner[16]; uint32_t original, value; } swml_port_field; /* value ~0u: unresolved */
 
+/* Where the mod runs (check SWML_API_HAS_HOST_INFO; without it the core is older and the mod runs in the client).
+ * Can grow: the caller sets size = sizeof(swml_host_info), the core fills what both know and writes back in size how
+ * many bytes it filled; read a later field only when size covers it. */
+typedef struct swml_host_info {
+    uint32_t size;
+    uint32_t kind;          /* SWML_HOST_CLIENT (stormworks64.exe) or SWML_HOST_DEDICATED_SERVER (server64.exe) */
+    uint32_t running_build; /* PE timestamp of the running game exe */
+    uint32_t flags;         /* SWML_HOST_SERVER_* capabilities below */
+    /* (size covers it) with SWML_HOST_SERVER_CLIENT_RANGES: the client build port_ranges(2) is keyed by */
+    uint32_t server_client_build;
+} swml_host_info;
+#define SWML_HOST_CLIENT 0u
+#define SWML_HOST_DEDICATED_SERVER 1u
+/* Dedicated server: the core's port_* data was made for this server build (keys: original-build addresses, values:
+ * the server's). Without it a server has no game addresses or struct fields for mods: parts that need them stay off.
+ * Client port data is never used on a server; the SDK (game.h) does this for the mod. */
+#define SWML_HOST_SERVER_PORT_DATA 0x1u
+/* Dedicated server, this exact server build: port_ranges(2, ...) gives the whole game keyed by addresses of the client
+ * build server_client_build (identical functions, proven function starts) -> this server. A mod built after the core
+ * reaches the server through its own client port table (original -> that client build) and these. Older cores never
+ * set it (and treat port_ranges(2) like 1): call port_ranges(2) only with this flag. */
+#define SWML_HOST_SERVER_CLIENT_RANGES 0x2u
+#define SWML_HOST_SERVER_WRAP_RANGES 0x4u
+/* With SERVER_WRAP_RANGES, port_ranges(3) supplies original-keyed function starts for transparent wrappers.
+ * These are never ordinary game_live mappings. Query 3 only when this flag is set; older cores treat it as 1. */
+
 typedef void (*swml_present_cb)(void* hdc, void* ctx);
 typedef void (*swml_frame_cb)(double frame_ms, void* ctx);
 typedef void (*swml_loop_begin_cb)(void* ctx);
@@ -100,6 +126,13 @@ typedef struct swml_api {
     /* Optional (check SWML_API_HAS_STATUS_LINE): this mod's segment on SWML's bottom-left line; NULL or "" removes it.
      * color: native AABBGGRR, 0 = the label's own. Any thread; the core copies the text. See status_line.h. */
     void (*status_line)(swml_mod* mod, const char* text, uint32_t color);
+    /* Optional (check SWML_API_HAS_HOST_INFO): fills *out (see swml_host_info); returns 1, or 0 when out->size is
+     * smaller than the first swml_host_info. */
+    int (*host_info)(swml_host_info* out);
+    /* Optional (check SWML_API_HAS_UNHOOK): takes this mod's hook (made with hook or hook_export) off target; a hook
+     * that was the target's only one is removed. Hooks made while the core starts are enabled only once every mod has
+     * initialised, so one taken off before that never ran. */
+    void (*unhook)(swml_mod* mod, void* target);
 } swml_api;
 
 #define SWML_API_V1_SIZE ((uint32_t)offsetof(swml_api, v2))
@@ -112,6 +145,9 @@ typedef struct swml_api {
 #define SWML_API_HAS_STATUS(api) ((api) && (api)->size >= offsetof(swml_api, report_fault) + sizeof(void*) && (api)->runtime_status && (api)->report_fault)
 #define SWML_API_HAS_STATUS_LINE(api) ((api) && (api)->size >= offsetof(swml_api, status_line) + sizeof(void*) && (api)->status_line)
 #define SWML_API_HAS_PORT(api) ((api) && (api)->size >= offsetof(swml_api, port_fields) + sizeof(void*) && (api)->port_info && (api)->port_ranges && (api)->port_fields)
+#define SWML_API_HAS_HOST_INFO(api) ((api) && (api)->size >= offsetof(swml_api, host_info) + sizeof(void*) && (api)->host_info)
+#define SWML_API_HAS_UNHOOK(api) ((api) && (api)->size >= offsetof(swml_api, unhook) + sizeof(void*) && (api)->unhook)
+#define SWML_HOST_INFO_V1_SIZE ((uint32_t)(offsetof(swml_host_info, flags) + sizeof(uint32_t)))
 static inline void swml_report_fault(const swml_api* api, swml_mod* mod) {
     if (SWML_API_HAS_STATUS(api)) api->report_fault(mod);
 }
@@ -120,6 +156,12 @@ static inline void swml_report_fault(const swml_api* api, swml_mod* mod) {
  * removed; call set_status first to say why). */
 typedef int (*swml_mod_init_fn)(const swml_api* api, swml_mod* mod);
 #define SWML_MOD_INIT_NAME "swml_mod_init"
+
+/* A dedicated server (server64.exe) loads a mod only when its mod.ini says [mod] server=on AND its DLL exports this
+ * (the core reads the export table from the file, before loading it). The SDK exports it: a DLL built with an SDK that
+ * knows servers never uses client port data there. DLLs built before have no export and are never loaded into a
+ * server, whatever their mod.ini says. */
+#define SWML_MOD_SERVER_EXPORT "swml_mod_server_v1"
 
 #ifdef __cplusplus
 }

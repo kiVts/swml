@@ -2,6 +2,7 @@
 #include "../launcher/platform.h"
 #include "mod_dependencies.h"
 #include "swml_api.h"
+#include <cwctype>
 #include <stdexcept>
 #include <string>
 
@@ -32,6 +33,16 @@ inline bool relative_path(const std::wstring& path) {
     return true;
 }
 inline bool wine() { return swml_platform::is_wine(); }
+// What of a mod runs in a dedicated server (server64.exe): [mod] server = off | data | on. Absent or anything else
+// is off, so a mod built before dedicated servers is never loaded there (its client addresses don't apply to the
+// server's code). data: only its game_data (the server loads and streams it); on: the DLL loads too and installs
+// its server parts itself.
+enum class ServerRole { off, data, on };
+inline ServerRole server_role(const std::wstring& manifest) {
+    auto value = read(manifest, L"mod", L"server");
+    for (auto& c : value) c = wchar_t(towlower(c));
+    return value == L"on" ? ServerRole::on : value == L"data" ? ServerRole::data : ServerRole::off;
+}
 inline swml_dependencies::Mod inspect(const std::wstring& directory, const std::wstring& id,
                                       const std::wstring& config, uint32_t api = SWML_API_VERSION) {
     swml_dependencies::Mod out;

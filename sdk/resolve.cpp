@@ -293,9 +293,11 @@ bool resolve_physics()
         return false;
     }
     const Pattern rate = parse("F3 0F 5E 83 ?? ?? ?? ??");
+    const Pattern rate_rcx = parse("F3 0F 5E 81 ?? ?? ?? ??");
     const Pattern step = parse("41 B8 E8 03 00 00");
     const Pattern call = parse("FF 50 60");
     uintptr_t hr = find(b, e, rate), hs = find(b, e, step), hc = find(b, e, call);
+    if (!hr) hr = find(b, e, rate_rcx);
     if (!hr || !hs || !hc || !(hr < hs && hs < hc)) {
         swlog("resolve: FAILED physics task pattern (rate / stepSimulation call) - physics features disabled");
         return false;

@@ -23,7 +23,7 @@ using GLsizeiptr = intptr_t;
 using GLfloat = float;
 
 constexpr GLenum GL_TRIANGLES = 0x0004, GL_FLOAT = 0x1406, GL_BLEND = 0x0BE2, GL_DEPTH_TEST = 0x0B71, GL_CULL_FACE = 0x0B44,
-                 GL_SCISSOR_TEST = 0x0C11, GL_STENCIL_TEST = 0x0B90, GL_SRC_ALPHA = 0x0302, GL_ONE = 1,
+                 GL_SCISSOR_TEST = 0x0C11, GL_SCISSOR_BOX = 0x0C10, GL_STENCIL_TEST = 0x0B90, GL_SRC_ALPHA = 0x0302, GL_ONE = 1,
                  GL_ONE_MINUS_SRC_ALPHA = 0x0303, GL_VIEWPORT = 0x0BA2, GL_DEPTH_WRITEMASK = 0x0B72, GL_COLOR_WRITEMASK = 0x0C23,
                  GL_CURRENT_PROGRAM = 0x8B8D, GL_VERTEX_ARRAY_BINDING = 0x85B5, GL_ARRAY_BUFFER_BINDING = 0x8894,
                  GL_DRAW_FRAMEBUFFER_BINDING = 0x8CA6, GL_ARRAY_BUFFER = 0x8892, GL_STREAM_DRAW = 0x88E0,
@@ -33,9 +33,10 @@ constexpr GLenum GL_TRIANGLES = 0x0004, GL_FLOAT = 0x1406, GL_BLEND = 0x0BE2, GL
                  GL_FRAMEBUFFER_SRGB = 0x8DB9, GL_TEXTURE_2D = 0x0DE1, GL_TEXTURE0 = 0x84C0, GL_ACTIVE_TEXTURE = 0x84E0,
                  GL_TEXTURE_BINDING_2D = 0x8069, GL_SAMPLER_BINDING = 0x8919, GL_PIXEL_UNPACK_BUFFER = 0x88EC,
                  GL_PIXEL_UNPACK_BUFFER_BINDING = 0x88EF, GL_UNPACK_ALIGNMENT = 0x0CF5, GL_UNPACK_ROW_LENGTH = 0x0CF2,
+                 GL_UNPACK_SKIP_ROWS = 0x0CF3, GL_UNPACK_SKIP_PIXELS = 0x0CF4,
                  GL_RGBA8 = 0x8058, GL_RGBA = 0x1908, GL_UNSIGNED_BYTE = 0x1401, GL_TEXTURE_MIN_FILTER = 0x2801,
                  GL_TEXTURE_MAG_FILTER = 0x2800, GL_TEXTURE_WRAP_S = 0x2802, GL_TEXTURE_WRAP_T = 0x2803, GL_LINEAR = 0x2601,
-                 GL_NEAREST = 0x2600, GL_CLAMP_TO_EDGE = 0x812F;
+                 GL_NEAREST = 0x2600, GL_CLAMP_TO_EDGE = 0x812F, GL_REPEAT = 0x2901;
 
 #define GLUI_FUNCTIONS(X)                                                                                            \
     X(void, glGetIntegerv, GLenum, GLint*)                                                                           \
@@ -43,6 +44,7 @@ constexpr GLenum GL_TRIANGLES = 0x0004, GL_FLOAT = 0x1406, GL_BLEND = 0x0BE2, GL
     X(void, glEnable, GLenum)                                                                                        \
     X(void, glDisable, GLenum)                                                                                       \
     X(void, glViewport, GLint, GLint, GLsizei, GLsizei)                                                              \
+    X(void, glScissor, GLint, GLint, GLsizei, GLsizei)                                                                \
     X(void, glDrawArrays, GLenum, GLint, GLsizei)                                                                    \
     X(void, glDepthMask, GLboolean)                                                                                  \
     X(void, glColorMask, GLboolean, GLboolean, GLboolean, GLboolean)                                                 \
@@ -162,6 +164,13 @@ out vec4 o_color;
 void main() {
     o_color = vec4(v_color.rgb, v_color.a * pow(texture(u_tex, v_uv).a, 0.85));
 })";
+const char* kImageFs = R"(
+in vec2 v_uv; in vec4 v_color;
+uniform sampler2D u_tex;
+out vec4 o_color;
+void main() {
+    o_color = texture(u_tex, v_uv) * v_color;
+})";
 
 struct Texture {
     GLuint id = 0;
@@ -172,10 +181,12 @@ struct Texture {
 constexpr size_t kMaxTextures = 512;
 
 bool g_loaded = false, g_failed = false;
-GLuint g_rect_program = 0, g_text_program = 0, g_graph_program = 0, g_vao = 0, g_vbo = 0;
+GLuint g_rect_program = 0, g_text_program = 0, g_graph_program = 0, g_image_program = 0, g_vao = 0, g_vbo = 0;
 GLint g_rect_size = -1, g_text_size = -1, g_text_tex = -1, g_graph_size = -1, g_graph_values = -1, g_graph_count = -1, g_graph_lo = -1, g_graph_hi = -1;
+GLint g_image_size = -1, g_image_tex = -1;
 std::unordered_map<std::string, Texture> g_textures;
 std::vector<Vertex> g_batch;
+GLuint g_batch_texture = 0;
 uint64_t g_frame = 0;
 int g_width = 0, g_height = 0;
 
@@ -183,6 +194,7 @@ int g_width = 0, g_height = 0;
 GLint s_program, s_vao, s_vbo, s_fbo, s_viewport[4], s_src_rgb, s_dst_rgb, s_src_a, s_dst_a, s_eq_rgb, s_eq_a, s_depth_mask, s_color_mask[4];
 GLint s_active, s_tex, s_unpack, s_align, s_row, s_sampler;
 GLboolean s_blend, s_depth, s_cull, s_scissor, s_stencil, s_srgb;
+GLint s_scissor_box[4];
 
 void* gl_proc(const char* name)
 {
@@ -238,6 +250,7 @@ bool load()
         g_text_program = link(version, kTextVs, kTextFs, text_attributes, 5);
         g_graph_program = link(version, kRectVs, kGraphFs, rect_attributes, 6);
         if (g_rect_program && g_text_program && g_graph_program) {
+            g_image_program = link(version, kTextVs, kImageFs, text_attributes, 5);
             g_graph_size = pglGetUniformLocation(g_graph_program, "u_size");
             g_graph_values = pglGetUniformLocation(g_graph_program, "u_values");
             g_graph_count = pglGetUniformLocation(g_graph_program, "u_count");
@@ -247,6 +260,10 @@ bool load()
             g_rect_size = pglGetUniformLocation(g_rect_program, "u_size");
             g_text_size = pglGetUniformLocation(g_text_program, "u_size");
             g_text_tex = pglGetUniformLocation(g_text_program, "u_tex");
+            if (g_image_program) {
+                g_image_size = pglGetUniformLocation(g_image_program, "u_size");
+                g_image_tex = pglGetUniformLocation(g_image_program, "u_tex");
+            }
             pglGenVertexArrays(1, &g_vao);
             pglGenBuffers(1, &g_vbo);
             g_failed = false;
@@ -274,14 +291,27 @@ void bind_vertices()
 void flush()
 {
     if (g_batch.empty()) return;
-    pglUseProgram(g_rect_program);
-    pglUniform2f(g_rect_size, static_cast<float>(g_width), static_cast<float>(g_height));
+    pglUseProgram(g_batch_texture ? g_image_program : g_rect_program);
+    pglUniform2f(g_batch_texture ? g_image_size : g_rect_size, static_cast<float>(g_width), static_cast<float>(g_height));
+    if (g_batch_texture) {
+        pglUniform1i(g_image_tex, 0);
+        pglBindTexture(GL_TEXTURE_2D, g_batch_texture);
+    }
     pglBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(g_batch.size() * sizeof(Vertex)), g_batch.data(), GL_STREAM_DRAW);
     pglDrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(g_batch.size()));
     g_batch.clear();
 }
+
+void use_texture(GLuint texture)
+{
+    if (texture == g_batch_texture) return;
+    flush();
+    g_batch_texture = texture;
+}
+
 void push_quad(float x, float y, float w, float h, float px, float py, float hx, float hy, float radius, float soft, float border, Color fill, Color line)
 {
+    use_texture(0);
     const auto vertex = [&](float vx, float vy) {
         Vertex v{vx, vy, vx - (x + w * 0.5f) + px, vy - (y + h * 0.5f) + py, hx, hy, radius, soft, border, {fill.r, fill.g, fill.b, fill.a}, {line.r, line.g, line.b, line.a}};
         g_batch.push_back(v);
@@ -446,6 +476,7 @@ bool begin(int window_width, int window_height)
     s_depth = pglIsEnabled(GL_DEPTH_TEST);
     s_cull = pglIsEnabled(GL_CULL_FACE);
     s_scissor = pglIsEnabled(GL_SCISSOR_TEST);
+    pglGetIntegerv(GL_SCISSOR_BOX, s_scissor_box);
     s_stencil = pglIsEnabled(GL_STENCIL_TEST);
     s_srgb = pglIsEnabled(GL_FRAMEBUFFER_SRGB);
 
@@ -496,9 +527,68 @@ void end()
     restore(GL_BLEND, s_blend);
     restore(GL_DEPTH_TEST, s_depth);
     restore(GL_CULL_FACE, s_cull);
+    pglScissor(s_scissor_box[0], s_scissor_box[1], s_scissor_box[2], s_scissor_box[3]);
     restore(GL_SCISSOR_TEST, s_scissor);
     restore(GL_STENCIL_TEST, s_stencil);
     restore(GL_FRAMEBUFFER_SRGB, s_srgb);
+}
+
+void set_clip(float x, float y, float w, float h)
+{
+    flush();
+    const int left = std::clamp(static_cast<int>(std::ceil(x)), 0, g_width);
+    const int top = std::clamp(static_cast<int>(std::ceil(y)), 0, g_height);
+    const int right = std::clamp(static_cast<int>(std::floor(x + w)), left, g_width);
+    const int bottom = std::clamp(static_cast<int>(std::floor(y + h)), top, g_height);
+    pglScissor(left, g_height - bottom, right - left, bottom - top);
+    pglEnable(GL_SCISSOR_TEST);
+}
+
+void clear_clip()
+{
+    flush();
+    pglDisable(GL_SCISSOR_TEST);
+}
+
+uint32_t upload_image(int width, int height, const uint8_t* rgba, bool repeat)
+{
+    if (!g_image_program || !rgba || width <= 0 || height <= 0) return 0;
+    GLuint id = 0;
+    pglGenTextures(1, &id);
+    if (!id) return 0;
+    pglBindTexture(GL_TEXTURE_2D, id);
+    GLint skip_rows = 0, skip_pixels = 0;
+    pglGetIntegerv(GL_UNPACK_SKIP_ROWS, &skip_rows);
+    pglGetIntegerv(GL_UNPACK_SKIP_PIXELS, &skip_pixels);
+    pglPixelStorei(GL_UNPACK_SKIP_ROWS, 0);
+    pglPixelStorei(GL_UNPACK_SKIP_PIXELS, 0);
+    pglTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+    pglPixelStorei(GL_UNPACK_SKIP_ROWS, skip_rows);
+    pglPixelStorei(GL_UNPACK_SKIP_PIXELS, skip_pixels);
+    pglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    pglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    pglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, repeat ? GL_REPEAT : GL_CLAMP_TO_EDGE);
+    pglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, repeat ? GL_REPEAT : GL_CLAMP_TO_EDGE);
+    return id;
+}
+
+void image_quad(uint32_t texture, ImagePoint top_left, ImagePoint top_right, ImagePoint bottom_left, ImagePoint bottom_right,
+                ImageRegion region, Color tint)
+{
+    if (!texture) return;
+    use_texture(texture);
+    const auto vertex = [&](ImagePoint point, float u, float v) {
+        return Vertex{point.x, point.y, u, v, 0, 0, 0, 0, 0, {tint.r, tint.g, tint.b, tint.a}, {}};
+    };
+    const Vertex a = vertex(top_left, region.u0, region.v0), b = vertex(top_right, region.u1, region.v0);
+    const Vertex c = vertex(bottom_left, region.u0, region.v1), d = vertex(bottom_right, region.u1, region.v1);
+    g_batch.insert(g_batch.end(), {a, b, c, b, d, c});
+}
+
+void image(uint32_t texture, float x, float y, float w, float h, ImageRegion region, Color tint)
+{
+    if (w <= 0 || h <= 0) return;
+    image_quad(texture, {x, y}, {x + w, y}, {x, y + h}, {x + w, y + h}, region, tint);
 }
 
 void rect(float x, float y, float w, float h, float radius, Color fill, float border, Color border_color)
@@ -515,6 +605,7 @@ void shadow(float x, float y, float w, float h, float radius, float blur, Color 
 }
 void triangle(float x0, float y0, float x1, float y1, float x2, float y2, Color color)
 {
+    use_texture(0);
     // Grown by a pixel so its edges have room to fade; each corner carries its signed distance to all three edges.
     const float cx = (x0 + x1 + x2) / 3, cy = (y0 + y1 + y2) / 3;
     const auto grow = [&](float& x, float& y) {
