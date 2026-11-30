@@ -37,14 +37,18 @@ game back to Proton, which runs `swml.exe --run` headless to install the enabled
 
 ## Build
 
-The launcher (mod window) builds on Windows, Linux and macOS, and cross-builds with mingw. The in-game core and startup bootstrap
-are Windows-only and need Visual Studio Build Tools 2022 plus generated per-game-build headers: `port_table.h`, `port_sigs.h` and
-`native_ui_signatures.h` aren't in this repository, so point the build at them:
+The launcher (mod window) builds on Windows, Linux and macOS, and cross-builds with mingw. The in-game core, startup bootstrap
+and dedicated server setup are Windows-only and need Visual Studio Build Tools 2022. The game's tables ship in `sdk/`; the
+dedicated server's tables (`port_server_table.h`, `port_server_sigs.h`, `port_server_fields.h`, `port_server_wrap.h`) are
+generated per server build and aren't in this repository, so point the build at them:
 
 ```
-cmake -B build -A x64 -DSWML_GAME_DATA_DIR=path/to/generated/headers
+cmake -B build -A x64 -DSWML_GAME_DATA_DIR=path/to/server/headers -DSWML_STARTUP_LOADER=ON
 cmake --build build --config Release
 ```
+
+This builds `swml.exe`, `swml_core.dll`, `opengl32.dll` (the startup loader), `swml_startup_setup.exe` and
+`dedicated_setup.exe`. Leave out `-DSWML_STARTUP_LOADER=ON` for just `swml.exe` and `swml_core.dll`.
 
 ```
 cmake -B build -DSWML_BUILD_CORE=OFF
