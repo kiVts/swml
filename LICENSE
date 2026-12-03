@@ -1,13 +1,65 @@
-SWML
+# SWML Source-Available License
 
 Copyright (c) 2026 kiVts. All rights reserved.
 
-Permission is granted to download, install, and run official,
-unmodified binary releases of this software for use with Stormworks.
+## 1. Permitted Use
 
-Except as expressly permitted above, no permission is granted to
-reproduce, modify, redistribute, sublicense, sell, or create
-derivative works of this software or its source code without prior
-written permission from the copyright holder.
+1.1. You may download, use, study, compile and privately modify SWML and its source code for personal use, testing,
+research and development.
 
-Third-party components remain subject to their respective licenses.
+1.2. You may freely download, install and use official binary releases of SWML with Stormworks, including on servers
+you host.
+
+1.3. You may keep a public fork of the SWML repository for developing, collaborating on and contributing to the original
+SWML project, provided this license and all copyright notices are preserved.
+
+1.4. These permissions do not allow independent distributions of SWML or the publication of derivative projects, except
+as Section 3 allows for mods.
+
+## 2. Contributions
+
+2.1. Contributions to SWML are welcome.
+
+2.2. By submitting a contribution for inclusion in SWML (for example, by opening a pull request), you grant kiVts a
+perpetual, worldwide, non-exclusive, royalty-free and irrevocable license to use, reproduce, modify, distribute,
+sublicense and relicense that contribution, under these or any other license terms.
+
+2.3. You keep the copyright in your original work, and you confirm that you have the right to grant these permissions.
+
+## 3. Mods and the SDK
+
+3.1. You may use the SWML SDK (its headers, documentation and examples) to create mods for SWML, and you may distribute
+those mods under any license you choose.
+
+3.2. Using the SDK this way does not count as incorporating SWML into another project under Section 4.
+
+3.3. A mod may not include or redistribute other parts of SWML, such as the loader, launcher or core.
+
+## 4. Restrictions
+
+Except as this license or applicable law allows, the following require prior written permission from kiVts:
+
+- Redistributing SWML, modified or unmodified, in source or binary form.
+- Publishing or distributing independent forks, derivative works or ports of SWML.
+- Incorporating SWML source code, in whole or in part, into other software projects.
+- Selling, commercially redistributing or sublicensing SWML.
+
+Public development forks under Section 1.3 are exempt from these restrictions only as far as their permitted purpose
+requires.
+
+## 5. Scope
+
+5.1. This license covers SWML only. It grants no rights to separately licensed mods, plugins or other software made for
+use with SWML.
+
+5.2. Third-party components remain under their own licenses.
+
+5.3. All rights not expressly granted are reserved.
+
+## 6. Disclaimer and Limitation of Liability
+
+SWML is provided "as is", without warranty of any kind, express or implied, including warranties of merchantability,
+fitness for a particular purpose and non-infringement.
+
+To the extent permitted by applicable law, the copyright holders and contributors are not liable for any damages arising
+from the use of, or inability to use, SWML.
