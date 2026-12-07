@@ -25,10 +25,10 @@ struct State {
     float scale = 0, width = 0, height = 0;
     float scroll = 0;
     uint16_t format = 0;
-    uintptr_t mesh = 0;      // mesh object our last rebuild left at +98
+    uintptr_t mesh = 0;
     bool mesh_ready = false;
     unsigned reported = 0;   // diagnostic kinds already logged for this field
-    uint32_t color = 0;      // native editbox text color override (+d0)
+    uint32_t color = 0;
     bool colored = false;
 };
 using Log = void(*)(const char*, ...);
@@ -69,8 +69,6 @@ template<class... A> inline void report(State& s, unsigned kind, const char* for
 inline float caret_size(float scale) { return caret_width * scale / .0005f; }
 inline bool eligible(void* p) {
     auto& b = bindings();
-    // Flags +100/+101 select native syntax coloring, not a different object
-    // layout. Function and number fields need the same viewport and hit mapping.
     return b.active && (field<uintptr_t>(p, 0) == b.table || (b.base_table && field<uintptr_t>(p, 0) == b.base_table)) &&
         std::isfinite(field<float>(p, 0x10)) && field<float>(p, 0x10) > 2 * padding + caret_width &&
         std::isfinite(field<float>(p, 0x14)) && field<float>(p, 0x14) > .01f && field<uintptr_t>(p, 0x90);
@@ -115,12 +113,7 @@ inline bool refresh(void* p, uintptr_t application) {
     if (!state || !application) return false;
     const float width = field<float>(p, 0x10), height = field<float>(p, 0x14);
     const float inner = width - 2 * padding;
-    // The base object is only 0x100 bytes; its derived syntax flags do not exist.
     const uint16_t format = field<uintptr_t>(p, 0) == bindings().table ? field<uint16_t>(p, 0x100) : 0;
-    // Function fields (+100) colorize the complete expression, so scrolling does
-    // not change token context: one unwrapped line, then translate/clip the mesh.
-    // Number-only fields (+101) need no lexer context and take the plain sliced
-    // path that ordinary fields use; the formatter left them wrapped in-game.
     const bool numeric = format && !(format & 0xff);
     if (numeric) report(*state, 1, "number field %p: plain viewport (flags %04x, width %.3f, text %.3f)",
         p, unsigned(format), width, state->view.prefix.back());

@@ -6,7 +6,7 @@
 struct GameAddrs {
     bool editor_ok = false; // everything below resolved and verified
 
-    uintptr_t editor_vtable = 0; // c_game_state_vehicle_editor::vftable
+    uintptr_t editor_vtable = 0;
     uintptr_t key_handler = 0;
     uintptr_t update_fn = 0;
     uintptr_t keybind_getter = 0;
@@ -15,7 +15,7 @@ struct GameAddrs {
 
     // Editor object offsets.
     uint32_t off_mode_a = 0, off_mode_b = 0; // "placing a part" when *(int*)a == 1 && *(int*)b == 0
-    uint32_t off_overlay = 0;                // c_vehicle_editor_rotation_labels_ui*
+    uint32_t off_overlay = 0;
     uint32_t off_hints_setting = 0;          // byte: "Show Rotation UI" (gates the placing branch)
     uint32_t off_hints_flag = 0;             // byte: rotation hints active (makes the editor draw axis lines)
     uint32_t off_camera = 0;                 // camera object
@@ -49,8 +49,8 @@ struct GameAddrs {
     uintptr_t scope_setup_fn = 0;    // looks up the scope's logic nodes in its definition
     uintptr_t node_lookup_fn = 0;    // (definition, index, mode, type, 0, 0) -> logic node handle
     uintptr_t list_grow_fn = 0;      // grows a game ring list (list, new capacity)
-    uintptr_t slot_f32_vtable = 0;   // c_vehicle_logic_slot_output_f32::vftable (0x38-byte number output slot)
-    uintptr_t slot_composite_vtable = 0; // c_vehicle_logic_slot_output_composite::vftable (0xb8-byte composite output slot)
+    uintptr_t slot_f32_vtable = 0;
+    uintptr_t slot_composite_vtable = 0;
     uint32_t off_scope_occupant = 0; // character*
     uint32_t off_scope_occupied = 0; // bool output value (inside its output slot, slot = value - 0x18)
     uint32_t off_scope_def = 0;      // definition* passed to node_lookup_fn

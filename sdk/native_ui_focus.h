@@ -1,9 +1,6 @@
 #pragma once
 #include <cstdint>
 
-// The native UI context is mm_ui +50. Its +188 slot is mouse hover;
-// +190 is keyboard focus (mm_ui +1e0). Native focus dispatch and cleanup
-// establish this distinction; do not infer keyboard focus from mouse hover.
 inline void* native_ui_keyboard_focus(uintptr_t application) {
     return application ? *reinterpret_cast<void**>(application + 0x190) : nullptr;
 }

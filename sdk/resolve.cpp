@@ -109,7 +109,6 @@ uintptr_t vtable_for(const char* class_name)
 {
     for (const char* prefix : {".?AV", ".?AU"}) {
         std::string mangled = std::string(prefix) + class_name + "@@";
-        // TypeDescriptor = { vftable*, spare, char name[] } lives in .data.
         Pattern p;
         for (char ch : mangled) { p.bytes.push_back(static_cast<uint8_t>(ch)); p.mask.push_back(true); }
         p.bytes.push_back(0); p.mask.push_back(true);

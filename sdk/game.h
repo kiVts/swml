@@ -12,6 +12,9 @@ bool game_build_ported();  // running a translated build (offsets that changed m
 // what it doesn't map (a part needing it is "not ported to dedicated servers yet", not a fault), and without it
 // needs_known_build parts are skipped. Client port data is never used on a server. Steam: steam_host.h.
 bool dedicated_server();
+// The current session's join rules (swml_api session_rules): SWML_SESSION_* flags, or -1 when the loader is older and
+// can't tell. Cheap; may change while the game runs (joining or leaving a game, the host's swml.ini edited).
+int64_t session_rules();
 
 
 // The mod's struct offsets were checked against this build (call from a ModSetup, before hooks install).

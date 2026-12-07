@@ -18,7 +18,10 @@ enum {
     SWML_V3_CAP_UI_TEXT_AUTO_HEIGHT = 1ull << 5,
     /* Button bounds resize their native background geometry as well as captions. */
     SWML_V3_CAP_UI_BUTTON_RESIZE = 1ull << 6,
-    SWML_V3_CAP_UI_STATIC_TEXT_OBSERVER = 1ull << 7
+    SWML_V3_CAP_UI_STATIC_TEXT_OBSERVER = 1ull << 7,
+    SWML_V3_CAP_UI_ROUNDED_RESIZE = 1ull << 8,
+    /* Other watches' created widgets can be enumerated/inspected through read-only aliases. */
+    SWML_V3_CAP_UI_FOREIGN_INSPECTION = 1ull << 9
 };
 enum { SWML_UI_CONTAINER = 1, SWML_UI_LABEL = 2, SWML_UI_BUTTON = 3 };
 enum { SWML_UI_MOUNT = 1, SWML_UI_UPDATE = 2, SWML_UI_CLICK = 3, SWML_UI_UNMOUNT = 4 };

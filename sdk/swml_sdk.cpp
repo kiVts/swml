@@ -81,6 +81,13 @@ bool dedicated_server()
     return h && h->kind == SWML_HOST_DEDICATED_SERVER;
 }
 
+int64_t session_rules()
+{
+    if (!SWML_API_HAS_SESSION_RULES(g_api)) return -1;
+    swml_session_rules r{sizeof(swml_session_rules), 0};
+    return g_api->session_rules(&r) ? int64_t(r.flags) : -1;
+}
+
 HookRegistrar::HookRegistrar(const HookDef& def) { registry().push_back(def); }
 ModSetup::ModSetup(bool (*fn)()) { setups().push_back(fn); }
 

@@ -1,3 +1,5 @@
+4.8.5: Mod keybinds and settings in the game's menus; HUD notifications and hide requests.
+
 4.8.0: Mods can run on SWML dedicated servers; parts can be client-only or server-only.
 
 4.5.0: Mods can show short coloured status text on the SWML line.

@@ -13,11 +13,18 @@ inline std::string lower(std::string text){for(auto& c:text)if(c>='A'&&c<='Z')c=
 inline const std::map<std::string,uint32_t>& keys(){
     static const std::map<std::string,uint32_t> names{{"mouse1",1},{"mouse2",2},{"mouse3",4},{"mouse4",5},{"mouse5",6},
         {"backspace",8},{"tab",9},{"enter",13},{"escape",27},{"space",32},{"pageup",33},{"pagedown",34},{"end",35},{"home",36},
-        {"left",37},{"up",38},{"right",39},{"down",40},{"insert",45},{"delete",46},{"plus",187},{"minus",189},{"comma",188},{"period",190}};
+        {"left",37},{"up",38},{"right",39},{"down",40},{"insert",45},{"delete",46},{"plus",187},{"minus",189},{"comma",188},{"period",190},
+        // Added with the native Controls rows: every key the game can bind (no second name for an existing key).
+        {"pause",19},{"capslock",20},{"printscreen",44},{"lsuper",91},{"rsuper",92},{"menu",93},
+        {"num0",96},{"num1",97},{"num2",98},{"num3",99},{"num4",100},{"num5",101},{"num6",102},{"num7",103},{"num8",104},{"num9",105},
+        {"nummultiply",106},{"numplus",107},{"numminus",109},{"numdecimal",110},{"numdivide",111},{"numlock",144},{"scrolllock",145},
+        {"lshift",160},{"rshift",161},{"lctrl",162},{"rctrl",163},{"lalt",164},{"ralt",165},
+        {"semicolon",186},{"slash",191},{"grave",192},{"lbracket",219},{"backslash",220},{"rbracket",221},{"apostrophe",222}};
     return names;
 }
 inline std::optional<Binding> parse(std::string_view text){
     if(text.empty()||text.size()>95)return {};
+    if(lower(std::string(text))=="none")return Binding{}; // unbound (key 0); only on its own
     Binding result;size_t at=0;bool have_key=false;
     do{
         auto end=text.find('+',at);std::string token=lower(std::string(text.substr(at,end-at)));
@@ -37,6 +44,7 @@ inline std::optional<Binding> parse(std::string_view text){
 }
 inline std::string format(Binding binding){
     if(binding.modifiers&~15u)return {};
+    if(!binding.key)return binding.modifiers?std::string():std::string("None");
     std::string key;
     if((binding.key>='A'&&binding.key<='Z')||(binding.key>='0'&&binding.key<='9'))key=char(binding.key);
     else if(binding.key>=112&&binding.key<=135)key="F"+std::to_string(binding.key-111);

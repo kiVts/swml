@@ -50,6 +50,17 @@ typedef struct swml_port_field { char owner[16]; uint32_t original, value; } swm
 /* Where the mod runs (check SWML_API_HAS_HOST_INFO; without it the core is older and the mod runs in the client).
  * Can grow: the caller sets size = sizeof(swml_host_info), the core fills what both know and writes back in size how
  * many bytes it filled; read a later field only when size covers it. */
+/* The current game session's join rules (swml_api session_rules). Can grow like swml_host_info: the caller sets size.
+ * Hosting or single player: this PC's own swml.ini [server] rules. Joined to another game: that host's rules, as it
+ * sent them; a host without SWML, or one whose rules aren't known (yet), counts as letting players without SWML in. */
+typedef struct swml_session_rules {
+    uint32_t size;  /* caller: sizeof(swml_session_rules); the core writes back how much it filled */
+    uint32_t flags; /* SWML_SESSION_* */
+} swml_session_rules;
+#define SWML_SESSION_JOINED 0x1u           /* this game joined another host (else single player or hosting) */
+#define SWML_SESSION_VANILLA_PLAYERS 0x2u  /* players without SWML may be in this session (allow_vanilla_clients) */
+#define SWML_SESSION_MISMATCHING_MODS 0x4u /* players whose mods differ may be in it (allow_mismatching_mods) */
+
 typedef struct swml_host_info {
     uint32_t size;
     uint32_t kind;          /* SWML_HOST_CLIENT (stormworks64.exe) or SWML_HOST_DEDICATED_SERVER (server64.exe) */
@@ -133,6 +144,9 @@ typedef struct swml_api {
      * that was the target's only one is removed. Hooks made while the core starts are enabled only once every mod has
      * initialised, so one taken off before that never ran. */
     void (*unhook)(swml_mod* mod, void* target);
+    /* Optional (check SWML_API_HAS_SESSION_RULES): what the current game session lets in (see swml_session_rules);
+     * returns 1, or 0 when out->size is smaller than the first swml_session_rules. Any thread; cheap. */
+    int (*session_rules)(swml_session_rules* out);
 } swml_api;
 
 #define SWML_API_V1_SIZE ((uint32_t)offsetof(swml_api, v2))
@@ -147,6 +161,7 @@ typedef struct swml_api {
 #define SWML_API_HAS_PORT(api) ((api) && (api)->size >= offsetof(swml_api, port_fields) + sizeof(void*) && (api)->port_info && (api)->port_ranges && (api)->port_fields)
 #define SWML_API_HAS_HOST_INFO(api) ((api) && (api)->size >= offsetof(swml_api, host_info) + sizeof(void*) && (api)->host_info)
 #define SWML_API_HAS_UNHOOK(api) ((api) && (api)->size >= offsetof(swml_api, unhook) + sizeof(void*) && (api)->unhook)
+#define SWML_API_HAS_SESSION_RULES(api) ((api) && (api)->size >= offsetof(swml_api, session_rules) + sizeof(void*) && (api)->session_rules)
 #define SWML_HOST_INFO_V1_SIZE ((uint32_t)(offsetof(swml_host_info, flags) + sizeof(uint32_t)))
 static inline void swml_report_fault(const swml_api* api, swml_mod* mod) {
     if (SWML_API_HAS_STATUS(api)) api->report_fault(mod);
