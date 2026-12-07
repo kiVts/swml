@@ -377,4 +377,37 @@ std::optional<std::wstring> pick_open_file(const std::wstring& title,
     return result;
 }
 
+std::optional<std::wstring> pick_save_file(const std::wstring& title, const std::wstring& file_name,
+                                           const std::wstring& extension,
+                                           const std::vector<std::pair<std::wstring, std::wstring>>& filters)
+{
+    if (!g_com_initialized) return std::nullopt;
+    IFileSaveDialog* dlg = nullptr;
+    if (FAILED(CoCreateInstance(CLSID_FileSaveDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dlg)))) return std::nullopt;
+    std::optional<std::wstring> result;
+    std::vector<COMDLG_FILTERSPEC> types;
+    for (const auto& [description, pattern] : filters) types.push_back({description.c_str(), pattern.c_str()});
+    if (!types.empty()) dlg->SetFileTypes(UINT(types.size()), types.data());
+    dlg->SetTitle(title.c_str());
+    dlg->SetFileName(file_name.c_str());
+    dlg->SetDefaultExtension(extension.c_str()); // the dialog asks before replacing (FOS_OVERWRITEPROMPT is on by default)
+    HRESULT shown = dlg->Show(nullptr);
+    if (shown == HRESULT_FROM_WIN32(ERROR_CANCELLED)) result = std::wstring();
+    if (SUCCEEDED(shown)) {
+        result = std::wstring();
+        IShellItem* item = nullptr;
+        if (SUCCEEDED(dlg->GetResult(&item))) {
+            wchar_t* path = nullptr;
+            if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path))) result = path;
+            CoTaskMemFree(path);
+            item->Release();
+        }
+    }
+    dlg->Release();
+    const std::wstring suffix = L"." + extension;
+    if (result && !result->empty() && (result->size() < suffix.size() ||
+        lower(result->substr(result->size() - suffix.size())) != lower(suffix))) *result += suffix;
+    return result;
+}
+
 } // namespace swml_platform

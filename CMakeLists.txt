@@ -166,7 +166,11 @@ if(SWML_BUILD_CORE AND WIN32 AND MSVC)
     core/world_context.cpp
     core/input_runtime.cpp
     core/native_input.cpp
+    core/native_keybinds.cpp
     core/ui_runtime.cpp
+    core/hud_runtime.cpp
+    core/native_hud.cpp
+    core/render_scene.cpp
     core/native_ui.cpp
     core/status_display.cpp
     core/multiplayer_gate.cpp

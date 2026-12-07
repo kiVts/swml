@@ -1,3 +1,9 @@
+4.8.5: Mods can see a server's join rules; logs zip button; settings fixes.
+
+4.8.4: Hide the version number; mod keybinds work while sprinting; game exits logged.
+
+4.8.3: Mod updates from a .zip work again; drop mods on the window; mod keybinds.
+
 4.8.2: Supports the November 28 Stormworks update, including dedicated servers.
 
 4.8.1: Dedicated servers support the new Network Fixes and Physics Fixes features.

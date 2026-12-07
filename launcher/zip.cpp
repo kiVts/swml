@@ -1,15 +1,19 @@
-// Minimal .zip extraction for "Add mod", so it works without an external tool. Stored and
-// deflated entries (libdeflate), CRC-checked; encrypted entries, ZIP64 archives and names that
-// would land outside the target folder ("..", absolute, drive letters, Windows reserved device
-// names) are refused. Portable: the same reader runs in the Windows launcher and the native
-// Linux launcher (and under Wine/Proton, where tar.exe isn't available).
+// Minimal .zip extraction for "Add mod", so it works without an external tool, and packing of the
+// logs folder for Diagnostics. Extraction: stored and deflated entries (libdeflate), CRC-checked;
+// encrypted entries, ZIP64 archives and names that would land outside the target folder ("..",
+// absolute, drive letters, Windows reserved device names) are refused. Portable: the same code runs
+// in the Windows launcher and the native Linux launcher (and under Wine/Proton, where tar.exe isn't
+// available).
 
 #include "zip.h"
 #include "platform.h"
 
 #include <libdeflate.h>
+#include <algorithm>
+#include <chrono>
 #include <cstdint>
 #include <cstring>
+#include <ctime>
 #include <fstream>
 #include <string>
 #include <vector>
@@ -212,5 +216,235 @@ bool zip_extract(const std::wstring& zip, const std::wstring& dest, std::wstring
         }
     }
     libdeflate_free_decompressor(dec);
+    return ok;
+}
+
+// --- writing ----------------------------------------------------------------------------------------
+namespace {
+
+constexpr uint32_t kMax32 = 0xffffffffu;
+constexpr uint64_t kInMemory = 256ull << 20; // files up to this size are deflated in memory; larger ones are stored
+
+void le16(std::string& s, uint16_t v) { s.push_back(char(v)); s.push_back(char(v >> 8)); }
+void le32(std::string& s, uint32_t v) { for (int i = 0; i < 4; i++) s.push_back(char(v >> (8 * i))); }
+void le64(std::string& s, uint64_t v) { for (int i = 0; i < 8; i++) s.push_back(char(v >> (8 * i))); }
+
+struct ZipWriter {
+    std::ofstream out;
+    uint64_t offset = 0, count = 0;
+    std::string central;
+    bool put(const void* data, size_t n)
+    {
+        if (n && !out.write(static_cast<const char*>(data), std::streamsize(n))) return false;
+        offset += n;
+        return true;
+    }
+    bool put(const std::string& s) { return put(s.data(), s.size()); }
+};
+
+// The file's modification time in local time, as a DOS date and time (2-second steps, 1980-2107).
+void dos_time(const fs::path& path, uint16_t& time, uint16_t& date)
+{
+    auto when = std::chrono::system_clock::now();
+    std::error_code ec;
+    auto written = fs::last_write_time(path, ec);
+    if (!ec) when += std::chrono::duration_cast<std::chrono::system_clock::duration>(written - fs::file_time_type::clock::now());
+    std::time_t t = std::chrono::system_clock::to_time_t(when);
+    std::tm tm{};
+#ifdef _WIN32
+    bool ok = localtime_s(&tm, &t) == 0;
+#else
+    bool ok = localtime_r(&t, &tm) != nullptr;
+#endif
+    if (!ok || tm.tm_year < 80 || tm.tm_year > 207) { time = 0; date = 1 << 5 | 1; return; }
+    time = uint16_t(tm.tm_hour << 11 | tm.tm_min << 5 | tm.tm_sec / 2);
+    date = uint16_t((tm.tm_year - 80) << 9 | (tm.tm_mon + 1) << 5 | tm.tm_mday);
+}
+
+enum class Added { ok, skipped, failed };
+
+// One entry: local header and data now, central directory record kept for the end. ZIP64 fields
+// only where a size or offset needs them.
+Added add_file(ZipWriter& w, libdeflate_compressor* compressor, const fs::path& path, const std::string& name)
+{
+    std::ifstream in(path, std::ios::binary);
+    std::error_code ec;
+    uint64_t size = fs::file_size(path, ec);
+    if (!in || ec) return Added::skipped;
+    uint16_t time, date;
+    dos_time(path, time, date);
+    uint16_t method = 0;
+    uint32_t crc = 0;
+    uint64_t csize = 0;
+    std::vector<uint8_t> data, packed;
+    std::vector<char> chunk;
+    const bool in_memory = size <= kInMemory;
+    if (in_memory) {
+        data.resize(size_t(size));
+        if (size) in.read(reinterpret_cast<char*>(data.data()), std::streamsize(size));
+        if (in.bad()) return Added::skipped;
+        size = uint64_t(in.gcount()); // a file that shrank meanwhile: what was there
+        data.resize(size_t(size));
+        crc = libdeflate_crc32(0, data.data(), data.size());
+        if (size) {
+            packed.resize(libdeflate_deflate_compress_bound(compressor, data.size()));
+            size_t n = libdeflate_deflate_compress(compressor, data.data(), data.size(), packed.data(), packed.size());
+            if (n && n < size) { method = 8; packed.resize(n); }
+        }
+        csize = method == 8 ? packed.size() : size;
+    } else {
+        // Stored in chunks: the checksum first, then the copy, both over the size seen now (a log
+        // still being written only grows past it).
+        chunk.resize(1 << 20);
+        for (uint64_t left = size; left;) {
+            in.read(chunk.data(), std::streamsize(std::min<uint64_t>(left, chunk.size())));
+            auto got = in.gcount();
+            if (got <= 0) return Added::skipped;
+            crc = libdeflate_crc32(crc, chunk.data(), size_t(got));
+            left -= uint64_t(got);
+        }
+        in.clear();
+        in.seekg(0);
+        csize = size;
+    }
+
+    const bool big = size >= kMax32 || csize >= kMax32;
+    const uint64_t local = w.offset;
+    std::string h;
+    le32(h, 0x04034b50);
+    le16(h, big ? 45 : 20);
+    le16(h, 0x800); // names are UTF-8
+    le16(h, method);
+    le16(h, time);
+    le16(h, date);
+    le32(h, crc);
+    le32(h, big ? kMax32 : uint32_t(csize));
+    le32(h, big ? kMax32 : uint32_t(size));
+    le16(h, uint16_t(name.size()));
+    le16(h, big ? 20 : 0);
+    h += name;
+    if (big) { le16(h, 1); le16(h, 16); le64(h, size); le64(h, csize); }
+    if (!w.put(h)) return Added::failed;
+    if (in_memory) {
+        if (!(method == 8 ? w.put(packed.data(), packed.size()) : w.put(data.data(), data.size()))) return Added::failed;
+    } else {
+        for (uint64_t left = size; left;) {
+            in.read(chunk.data(), std::streamsize(std::min<uint64_t>(left, chunk.size())));
+            auto got = in.gcount();
+            if (got <= 0 || !w.put(chunk.data(), size_t(got))) return Added::failed;
+            left -= uint64_t(got);
+        }
+    }
+
+    std::string extra;
+    if (size >= kMax32) le64(extra, size);
+    if (csize >= kMax32) le64(extra, csize);
+    if (local >= kMax32) le64(extra, local);
+    std::string& c = w.central;
+    le32(c, 0x02014b50);
+    le16(c, extra.empty() ? 20 : 45); // made by: MS-DOS attributes
+    le16(c, extra.empty() ? 20 : 45);
+    le16(c, 0x800);
+    le16(c, method);
+    le16(c, time);
+    le16(c, date);
+    le32(c, crc);
+    le32(c, csize >= kMax32 ? kMax32 : uint32_t(csize));
+    le32(c, size >= kMax32 ? kMax32 : uint32_t(size));
+    le16(c, uint16_t(name.size()));
+    le16(c, uint16_t(extra.empty() ? 0 : 4 + extra.size()));
+    le16(c, 0); // comment
+    le16(c, 0); // disk
+    le16(c, 0); // internal attributes
+    le32(c, 0); // external attributes
+    le32(c, local >= kMax32 ? kMax32 : uint32_t(local));
+    c += name;
+    if (!extra.empty()) { le16(c, 1); le16(c, uint16_t(extra.size())); c += extra; }
+    w.count++;
+    return Added::ok;
+}
+
+bool finish(ZipWriter& w)
+{
+    const uint64_t cd_offset = w.offset, cd_size = w.central.size();
+    if (!w.put(w.central)) return false;
+    std::string end;
+    if (w.count >= 0xffff || cd_offset >= kMax32 || cd_size >= kMax32) {
+        const uint64_t record = w.offset;
+        le32(end, 0x06064b50);
+        le64(end, 44);
+        le16(end, 45);
+        le16(end, 45);
+        le32(end, 0);
+        le32(end, 0);
+        le64(end, w.count);
+        le64(end, w.count);
+        le64(end, cd_size);
+        le64(end, cd_offset);
+        le32(end, 0x07064b50);
+        le32(end, 0);
+        le64(end, record);
+        le32(end, 1);
+    }
+    le32(end, 0x06054b50);
+    le16(end, 0);
+    le16(end, 0);
+    le16(end, uint16_t(std::min<uint64_t>(w.count, 0xffff)));
+    le16(end, uint16_t(std::min<uint64_t>(w.count, 0xffff)));
+    le32(end, uint32_t(std::min<uint64_t>(cd_size, kMax32)));
+    le32(end, uint32_t(std::min<uint64_t>(cd_offset, kMax32)));
+    le16(end, 0);
+    if (!w.put(end)) return false;
+    w.out.flush();
+    return bool(w.out);
+}
+
+} // namespace
+
+bool zip_folder(const std::wstring& folder, const std::wstring& prefix, const std::wstring& zip,
+                ZipFolderResult& result, std::wstring& error)
+{
+    result = {};
+    const fs::path target(zip), part(zip + L".part");
+    ZipWriter w;
+    w.out.open(part, std::ios::binary | std::ios::trunc);
+    if (!w.out) { error = L"could not create " + part.wstring(); return false; }
+
+    // Listed after the partial file exists, so both it and an older .zip being replaced are recognised.
+    std::vector<std::pair<fs::path, std::string>> files;
+    std::error_code ec;
+    fs::recursive_directory_iterator it(fs::path(folder), fs::directory_options::skip_permission_denied, ec), done;
+    for (; !ec && it != done; it.increment(ec)) {
+        std::error_code ignored;
+        if (!it->is_regular_file(ignored) || it->is_symlink(ignored)) continue;
+        if (fs::equivalent(it->path(), part, ignored) || fs::equivalent(it->path(), target, ignored)) continue;
+        try {
+            std::string name = swml_platform::utf8(prefix + L"/" + it->path().lexically_relative(fs::path(folder)).generic_wstring());
+            files.emplace_back(it->path(), std::move(name));
+        } catch (const std::exception&) {
+            result.skipped.push_back(it->path().wstring());
+        }
+    }
+    std::sort(files.begin(), files.end(), [](const auto& a, const auto& b) { return a.second < b.second; });
+
+    libdeflate_compressor* compressor = libdeflate_alloc_compressor(6);
+    bool ok = compressor != nullptr;
+    if (!ok) error = L"could not allocate compressor";
+    for (size_t i = 0; ok && i < files.size(); i++) {
+        switch (add_file(w, compressor, files[i].first, files[i].second)) {
+        case Added::ok: result.files++; break;
+        case Added::skipped: result.skipped.push_back(files[i].first.wstring()); break;
+        case Added::failed: ok = false; error = L"could not write the .zip (is the disk full?)"; break;
+        }
+    }
+    if (compressor) libdeflate_free_compressor(compressor);
+    if (ok && !finish(w)) { ok = false; error = L"could not write the .zip (is the disk full?)"; }
+    result.zip_bytes = w.offset;
+    w.out.close();
+    if (ok) {
+        fs::rename(part, target, ec);
+        if (ec) { ok = false; error = L"could not save " + target.wstring() + L" (is it open in another program?)"; }
+    }
+    if (!ok) fs::remove(part, ec);
     return ok;
 }

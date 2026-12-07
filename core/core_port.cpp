@@ -1,7 +1,3 @@
-// Port data hosted by the core (swml_api port_*): resolved once, before any mod hooks the game, and handed to every
-// mod. A loader release with new port data then ports mods built before it (their SDK prefers newer core data).
-// A dedicated server gets its own data set instead (port_server_*.h, tools/port_server_data.py): only original-build
-// ranges whose client code is identical in the server, found by the server's own signatures on later server builds.
 #include "core.h"
 #include "core_port.h"
 #include "log.h" // settings_ini(): swml.ini

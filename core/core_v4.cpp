@@ -8,6 +8,7 @@
 #include "native_ui.h"
 #include "world_context.h"
 #include "input_runtime.h"
+#include "hud_runtime.h"
 #include <atomic>
 #include <cstdio>
 #include <cstring>
@@ -31,10 +32,14 @@ std::map<std::string,Definition> definitions;
 using ContentKey=std::tuple<std::string,std::string,std::string>; // registry, scope, id
 std::map<ContentKey,Content> content;
 uint64_t revision=0;
+std::atomic<uint64_t> added_capabilities{0}; // live client parts (core_v4_add_capabilities)
 constexpr size_t owner_budget=4*1024*1024,total_budget=32*1024*1024;
 uint64_t capabilities() { return SWML_V4_CAP_SETTINGS|SWML_V4_CAP_TRANSLATIONS|SWML_V4_CAP_REGISTRIES|SWML_V4_CAP_ASSETS|SWML_V4_CAP_DIAGNOSTICS|
+    uint64_t(SWML_V4_CAP_UI_NAMED_CONTROLS)|uint64_t(SWML_V4_CAP_UI_TEXT_SCALE)|uint64_t(SWML_V4_CAP_UI_SETTINGS_PAGES)| // API support; each kind still fails closed on its own bindings
+
     (sdk_ui::controls_enabled()?uint64_t(SWML_V4_CAP_NATIVE_CONTROLS):0)|sdk_world::capabilities()|
-    (sdk_input::available()?uint64_t(SWML_V4_CAP_INPUT):0); }
+    (sdk_input::available()?uint64_t(SWML_V4_CAP_INPUT):0)|
+    (sdk_input::native_rows_available()?uint64_t(SWML_V4_CAP_INPUT_NATIVE_ROWS):0)|sdk_hud::capabilities()|added_capabilities.load(); }
 bool text(const char* value,size_t limit=65535) { return value && strnlen_s(value,limit+1)<=limit && swml_json::valid_utf8(value); }
 bool named(const char* value) { return text(value,95)&&swml_settings::name(value); }
 bool scope_name(const char* value) { return value&&(!*value||named(value)); }
@@ -69,6 +74,15 @@ Value read_setting(swml_mod* mod,const swml_settings::Field& field) {
     if (size>=std::size(buffer)-1) throw std::runtime_error("setting value too long");
     return std::wstring_view(buffer)==sentinel?field.initial:swml_settings::decode(field,swml_manifest::utf8(buffer));
 }
+// At start-up a stored value the schema rejects (hand-edited, or left by an older version of the mod) falls back to that
+// setting's default: it used to fail the whole mod while the launcher still showed it on. A reload stays strict.
+Value read_setting_or_default(swml_mod* mod,const swml_settings::Field& field) {
+    try { return read_setting(mod,field); }
+    catch (const std::exception& error) {
+        corelog("mod %s: setting %s: the stored value is not valid (%s); using its default",mod->id.c_str(),field.id.c_str(),error.what());
+        return field.initial;
+    }
+}
 auto field(Owner& owner,const char* id) {
     return std::find_if(owner.fields.begin(),owner.fields.end(),[&](const auto& item){return item.id==id;});
 }
@@ -80,7 +94,7 @@ swml_result settings_register(swml_mod* mod,const char* json) {
         if (!owner->second.schema.empty()) return owner->second.schema==canonical?SWML_OK:SWML_CONFLICT;
         if (!room(mod,canonical.size())) return SWML_LIMIT;
         std::map<std::string,Value> values;
-        for (const auto& item : fields) values.emplace(item.id,read_setting(mod,item));
+        for (const auto& item : fields) values.emplace(item.id,read_setting_or_default(mod,item));
         owner->second.schema=std::move(canonical); owner->second.fields=std::move(fields);owner->second.settings=std::move(values);return SWML_OK;
     } catch (...) { return SWML_INVALID; }
 }
@@ -253,11 +267,14 @@ const swml_api_v4 api{SWML_V4_VERSION,sizeof(swml_api_v4),capabilities,settings_
     translations_register,translate,registry_define,registry_put,registry_get,registry_list,asset_read,log_threshold,log_enabled,profile_callbacks,stats,
     sdk_ui::create_control,sdk_ui::value_get,sdk_ui::value_set,
     sdk_world::bind,sdk_world::update,sdk_world::get,sdk_world::read,sdk_world::write,
-    sdk_input::action_register,sdk_input::rebind,sdk_input::cancel,sdk_input::list};
+    sdk_input::action_register,sdk_input::rebind,sdk_input::cancel,sdk_input::list,
+    sdk_hud::hide,sdk_hud::notify,sdk_ui::settings_page_active};
 }
 const swml_api_v4* core_v4_api(){return &api;}
+void core_v4_add_capabilities(uint64_t bits){added_capabilities.fetch_or(bits);}
 bool core_v4_attach(swml_mod* mod){
     sdk_input::attach(mod);
+    sdk_hud::attach(mod);
     sdk_world::attach(mod);
     {std::lock_guard lock(mutex);owners.try_emplace(mod);}
     auto path=mod->dir+L"\\settings.schema.json";
@@ -274,6 +291,7 @@ bool core_v4_attach(swml_mod* mod){
 }
 void core_v4_drop(swml_mod* mod){
     sdk_input::drop(mod);
+    sdk_hud::drop(mod);
     sdk_world::drop(mod);
     std::lock_guard lock(mutex);owners.erase(mod);std::atomic_ref(mod->profiling).store(0);
     for(auto it=definitions.begin();it!=definitions.end();)if(it->second.owner==mod){

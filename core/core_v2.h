@@ -9,3 +9,5 @@ void core_v2_dispatch(uint32_t lane, const char* topic, const void* data = nullp
 void core_v2_pump(uint32_t lane);
 swml_result core_v2_forward(swml_mod* sender, swml_mod* recipient, const char* topic, const void*, uint32_t);
 swml_result core_v2_queue_builtin(const char* topic,const void*,uint32_t);
+// Whether any mod subscribed to the topic (a per-frame producer skips its work otherwise).
+bool core_v2_has_listeners(const char* topic);

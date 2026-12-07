@@ -95,6 +95,11 @@ bool open_text_file(const std::wstring& path);
 // string when the user cancelled, or nullopt when no picker could be shown at all.
 std::optional<std::wstring> pick_open_file(const std::wstring& title,
                                            const std::vector<std::pair<std::wstring, std::wstring>>& filters);
+// Native "save as" picker, offering file_name (which ends in extension, e.g. L"zip") and asking
+// before replacing a file. The picked path always ends in .extension. Same results as above.
+std::optional<std::wstring> pick_save_file(const std::wstring& title, const std::wstring& file_name,
+                                           const std::wstring& extension,
+                                           const std::vector<std::pair<std::wstring, std::wstring>>& filters);
 
 // --- settings lock -------------------------------------------------------------------------------
 // Cross-process lock for one mod directory (named mutex on Windows, flock on POSIX).

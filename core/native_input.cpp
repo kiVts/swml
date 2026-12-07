@@ -1,4 +1,5 @@
 #include "input_runtime.h"
+#include "native_keybinds.h"
 #include "native_ui.h"
 #include "resolve.h"
 #include "native_ui_focus.h"
@@ -45,7 +46,8 @@ LRESULT CALLBACK observe_queued(int code,WPARAM wp,LPARAM lp){
     return CallNextHookEx(nullptr,code,wp,lp);
 }
 bool enable(swml_mod* mod){return sdk_ui::enable(mod)==SWML_OK;}
-const NativeInputBackend backend{enable,native_find_vtable};
+const NativeInputBackend backend{enable,native_find_vtable,native_keybinds::available,native_keybinds::gameplay_enable,
+    native_keybinds::row_add,native_keybinds::row_set,native_keybinds::row_remove};
 }
 const NativeInputBackend& native_input_backend(){return backend;}
 namespace sdk_input {

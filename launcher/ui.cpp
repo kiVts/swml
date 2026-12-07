@@ -11,6 +11,7 @@
 #include "settings_store.h"
 #include "settings_schema.h"
 #include "settings_layout.h"
+#include "settings_value.h"
 #include "mod_manifest.h"
 #include "swml_v2.h"
 #ifdef _WIN32
@@ -30,6 +31,8 @@
 #include <atomic>
 #include <cmath>
 #include <cstring>
+#include <ctime>
+#include <cwchar>
 #include <filesystem>
 #include <map>
 #include <memory>
@@ -97,6 +100,7 @@ struct SettingsItem {
     int schema_index = -1; // index into SettingsPanel::schema, -1 = schema-free
     std::string buffer; // edit buffer for text fields
     bool checked = false;
+    std::wstring invalid; // stored text the core rejects (the mod gets the default instead)
 };
 
 struct SettingsPanel {
@@ -175,9 +179,7 @@ struct SettingsPanel {
                         id.second.find(L"threads") == id.second.npos && id.second.find(L"ticks") == id.second.npos && !unit_suffix(id.second) &&
                         lower.find(L"2 =") == lower.npos && lower.find(L"2=") == lower.npos;
                 auto found = current.find(id);
-                auto effective = found == current.end() ? value : found->second;
-                if (item.checkbox) item.checked = effective == L"1" || effective == L"true";
-                else item.buffer = u8(effective);
+                show(item, found == current.end() ? value : found->second);
                 items.push_back(std::move(item));
             }
             if (items.empty()) {
@@ -189,6 +191,24 @@ struct SettingsPanel {
         } catch (const std::exception& e) {
             error = wide(e.what());
         }
+    }
+
+    // The control's state from the stored text. A schema field shows what the core hands the mod (settings_value.h);
+    // a schema-free mod reads its file itself.
+    void show(SettingsItem& item, const std::wstring& stored)
+    {
+        item.invalid.clear();
+        if (item.schema_index < 0) {
+            if (item.checkbox) item.checked = stored == L"1" || stored == L"true";
+            else item.buffer = u8(stored);
+            return;
+        }
+        const auto& field = schema[size_t(item.schema_index)];
+        const auto text = swml_settings_value::profile_text(stored);
+        auto value = swml_settings_value::as_core_reads(field, u8(text));
+        if (!value) { item.invalid = stored; value = field.initial; }
+        if (item.checkbox) item.checked = value->is_bool() && value->boolean();
+        else item.buffer = u8(text);
     }
 
     void save(SettingsItem& item, const std::wstring& value)
@@ -209,15 +229,14 @@ struct SettingsPanel {
                 }
             }
             swml_settings_store::set(dir, item.section, item.key, encoded, &item.initial);
+            item.invalid.clear();
         } catch (const std::exception& e) {
             error = wide(e.what());
             // Revert the control to the stored value.
             try {
                 auto values = swml_settings_store::merged(dir);
                 auto found = values.find({item.section, item.key});
-                auto stored = found == values.end() ? item.initial : found->second;
-                if (item.checkbox) item.checked = stored == L"1" || stored == L"true";
-                else item.buffer = u8(stored);
+                show(item, found == values.end() ? item.initial : found->second);
             } catch (...) {}
         }
     }
@@ -239,11 +258,22 @@ struct WorkResult {
 struct Popup {
     std::string id, title, message;
     bool yes_no = false;
-    int action = 0; // 0 = info, 1 = remove mod, 2 = overwrite mod, 3 = trust DLL mod
+    std::string yes = "Yes", no = "No"; // button labels of a yes/no popup
+    int action = 0; // an Action
     std::wstring payload;
 };
 
-enum Action { ACT_NONE, ACT_REMOVE, ACT_OVERWRITE, ACT_TRUST_DLL };
+enum Action { ACT_NONE, ACT_REMOVE, ACT_OVERWRITE, ACT_TRUST_DLL, ACT_SAVE_LOGS, ACT_LOGS_SAVED };
+
+const wchar_t* const kDiscordInvite = L"https://discord.gg/bX4RzunsxC";
+
+// Diagnostics: the logs folder packed into a .zip the user saves and sends for help.
+struct LogsResult {
+    bool ok = false;
+    std::wstring target, error;
+    ZipFolderResult zip;
+};
+enum Answer { ANSWER_YES, ANSWER_NO, ANSWER_CLOSED };
 
 struct App {
     swml_launcher::Model model;
@@ -261,14 +291,19 @@ struct App {
 
     std::mutex work_mutex;
     std::unique_ptr<WorkResult> pending_work;
+    std::unique_ptr<LogsResult> pending_logs;
+    bool saving_logs = false;
 
+    // Popups queue: only the front one is shown. Every popup gets its own ImGui id.
     std::vector<Popup> popups;
+    unsigned popup_serial = 0;
     bool quit_requested = false;
     bool launch_requested = false, launch_with_mods = true;
     int exit_code = 0;
 
     // pending "add mod" flow (confirmations between steps)
     std::wstring add_folder, add_id, add_dll, add_temp;
+    std::vector<std::wstring> pending_drops; // files dropped on the window, added one at a time
 
     std::wstring notice_text; // loader update notice
     bool show_notice = false;
@@ -287,8 +322,17 @@ struct App {
         p.yes_no = yes_no;
         p.action = action;
         p.payload = payload;
-        p.id = p.title + "##" + std::to_string(popups.size());
+        p.id = p.title + "##popup" + std::to_string(++popup_serial);
         popups.push_back(std::move(p));
+    }
+
+    // A yes/no popup with its own button labels.
+    void open_choice(const std::wstring& title, const std::wstring& message, const std::string& yes, const std::string& no,
+                     int action, const std::wstring& payload = L"")
+    {
+        open_popup(title, message, true, action, payload);
+        popups.back().yes = yes;
+        popups.back().no = no;
     }
 
     void refresh_selection()
@@ -363,13 +407,89 @@ struct App {
         }).detach();
     }
 
+    // --- diagnostics -------------------------------------------------------------------------------
+    void ask_save_logs()
+    {
+        open_choice(L"Diagnostics",
+                    L"SWML will pack its logs folder into a single .zip file.\n\n"
+                    L"Next, you'll pick where to save it. Then post the .zip in the SWML Discord, with a few words on "
+                    L"what you were doing and what went wrong.\n\n"
+                    L"The logs can include your Steam ID and those of players you've played with.",
+                    "Save logs...", "Cancel", ACT_SAVE_LOGS);
+    }
+
+    void save_logs()
+    {
+        if (saving_logs) return;
+        std::time_t now = std::time(nullptr);
+        std::tm local{};
+#ifdef _WIN32
+        localtime_s(&local, &now);
+#else
+        localtime_r(&now, &local);
+#endif
+        wchar_t stamp[32] = L"";
+        std::wcsftime(stamp, 32, L"%Y-%m-%d-%H%M", &local);
+        const std::wstring name = L"swml-logs-" + std::wstring(stamp) + L".zip";
+        auto picked = swml_platform::pick_save_file(L"Save the SWML logs", name, L"zip", {{L"Zip archive", L"*.zip"}});
+        if (picked && picked->empty()) return; // the user closed the picker
+        // No desktop picker (e.g. gamescope session): saved in the SWML folder, next to the logs.
+        std::wstring target = picked ? *picked : (fs::path(model.root) / name).wstring();
+        saving_logs = true;
+        update_status = L"Packing the logs...";
+        std::thread([this, root = model.root, target] {
+            auto result = std::make_unique<LogsResult>();
+            result->target = target;
+            try {
+                auto logs = fs::path(root) / "logs";
+                std::error_code ec;
+                fs::create_directories(logs, ec);
+                // The install report (SWML, platform, every mod's version and problem) goes in with the logs.
+                std::wstring ignored;
+                swml_manager::doctor(root, (logs / "doctor.json").wstring(), ignored);
+                result->ok = zip_folder(logs.wstring(), L"logs", target, result->zip, result->error);
+            } catch (const std::exception&) {
+                result->ok = false;
+                result->error = L"not enough memory to pack the logs";
+            }
+            std::lock_guard lock(work_mutex);
+            pending_logs = std::move(result);
+        }).detach();
+    }
+
+    void logs_saved(const LogsResult& result)
+    {
+        saving_logs = false;
+        if (!result.ok) {
+            update_status = L"The logs were not saved.";
+            open_popup(L"Diagnostics", L"Could not save the logs: " + result.error);
+            return;
+        }
+        update_status = L"Logs saved.";
+        wchar_t size[32];
+        std::swprintf(size, 32, L"%.1f MB", double(result.zip.zip_bytes) / (1024.0 * 1024.0));
+        std::wstring message = L"Saved " + result.target + L" (" + size + L").\n\n"
+                               L"Post it in the SWML Discord, with a few words on what you were doing and what went wrong.";
+        if (result.zip.zip_bytes > 10ull * 1000 * 1000)
+            message += L"\n\nIt's bigger than Discord's 10 MB upload limit. If Discord won't take it, upload it to a file "
+                       L"sharing site (Google Drive, Dropbox...) and post the link instead.";
+        if (!result.zip.skipped.empty())
+            message += L"\n\n" + std::to_wstring(result.zip.skipped.size()) +
+                       (result.zip.skipped.size() == 1 ? L" file couldn't be read and was left out." : L" files couldn't be read and were left out.");
+        open_choice(L"Logs saved", message, "Open SWML Discord", "Open folder", ACT_LOGS_SAVED,
+                    fs::path(result.target).parent_path().wstring());
+    }
+
     void poll_work()
     {
+        std::unique_ptr<LogsResult> logs;
         std::unique_ptr<WorkResult> result;
         {
             std::lock_guard lock(work_mutex);
+            logs = std::move(pending_logs);
             result = std::move(pending_work);
         }
+        if (logs) logs_saved(*logs);
         if (!result) return;
         if (result->loader_update) {
             installing = false;
@@ -431,6 +551,8 @@ struct App {
                 return;
             }
             folder = swml_updates::find_mod_root(temp);
+        } else if (std::error_code ec; fs::is_directory(fs::path(src), ec)) {
+            folder = swml_updates::find_mod_root(src); // a mod's folder (dropped on the window)
         } else {
             folder = fs::path(src).parent_path().wstring();
         }
@@ -456,6 +578,30 @@ struct App {
             return;
         }
         finish_add();
+    }
+
+    // A file dropped on the window: the same as picking it with Add mod (a .zip or a mod.ini; a mod's folder too).
+    // Several dropped files are added one after another.
+    void drop_file(const std::wstring& path)
+    {
+        if (path.empty()) return;
+        auto name = fs::path(path).filename().wstring();
+        std::error_code ec;
+        bool zip = name.size() > 4 && swml_platform::compare_icase(name.substr(name.size() - 4), L".zip") == 0;
+        if (!zip && swml_platform::compare_icase(name, L"mod.ini") != 0 && !fs::is_directory(fs::path(path), ec)) {
+            open_popup(L"Add mod", L"'" + name + L"' isn't a mod. Drop a mod's .zip, its mod.ini or its folder.");
+            return;
+        }
+        pending_drops.push_back(path);
+    }
+
+    // Starts the next dropped file once nothing else is being asked or installed.
+    void next_drop()
+    {
+        if (pending_drops.empty() || !popups.empty() || path_prompt_open || !add_temp.empty() || installing) return;
+        auto path = pending_drops.front();
+        pending_drops.erase(pending_drops.begin());
+        add_mod_from(path);
     }
 
     void add_mod()
@@ -493,6 +639,26 @@ struct App {
         reload_mods();
     }
 
+    // Drops an add that was not confirmed (No, or the popup's close button).
+    void cancel_add()
+    {
+        if (!add_temp.empty()) swml_platform::remove_tree(add_temp, false);
+        add_temp.clear();
+    }
+
+    // The answer to the front popup. It is removed first: whatever the answer opens (the DLL confirmation, an install
+    // error) queues behind it and is shown from the next frame. (Answered inside the popup loop, a popup it opened was
+    // dropped in the same frame: BeginPopupModal clears p_open for a popup that isn't open yet.)
+    void answer_popup(Answer answer)
+    {
+        if (popups.empty()) return;
+        Popup popup = std::move(popups.front());
+        popups.erase(popups.begin());
+        if (answer == ANSWER_YES && popup.yes_no) popup_yes(popup.action, popup.payload);
+        else if (popup.action == ACT_OVERWRITE || popup.action == ACT_TRUST_DLL) cancel_add();
+        else if (answer == ANSWER_NO && popup.action == ACT_LOGS_SAVED) swml_platform::open_external(popup.payload);
+    }
+
     void popup_yes(int action, const std::wstring& payload)
     {
         switch (action) {
@@ -506,6 +672,8 @@ struct App {
             } else finish_add();
             break;
         case ACT_TRUST_DLL: finish_add(); break;
+        case ACT_SAVE_LOGS: save_logs(); break;
+        case ACT_LOGS_SAVED: swml_platform::open_external(kDiscordInvite); break;
         default: break;
         }
     }
@@ -639,9 +807,31 @@ void load_fonts(float scale)
     io.Fonts->AddFontDefault();
 }
 
-// --- brand ---------------------------------------------------------------------------------------
-// The site's palette and the logo lockup (tools/make_brand.py draws the same thing for the SVG/PNG
-// logo files; keep the geometry in step).
+// A tooltip whose text wraps. ImGui::SetTooltip never breaks a line, so a long setting description ran
+// past the window's edge and out of sight. Short text keeps its own width: the tooltip fits its content.
+void wrapped_tooltip(const char* text)
+{
+    if (!ImGui::BeginTooltip()) return;
+    const ImGuiStyle& style = ImGui::GetStyle();
+    const float font = ImGui::GetFontSize();
+    float room = ImGui::GetMainViewport()->WorkSize.x - 2.0f * (style.WindowPadding.x + style.DisplaySafeAreaPadding.x);
+    float width = std::max(std::min(32.0f * font, room), 8.0f * font);
+    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + width);
+    ImGui::TextUnformatted(text);
+    ImGui::PopTextWrapPos();
+    ImGui::EndTooltip();
+}
+
+// Under a setting whose stored value the game can't use: says so, instead of a control that looks set.
+void invalid_note(const SettingsItem& item)
+{
+    if (item.invalid.empty()) return;
+    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.45f, 0.4f, 1.0f));
+    ImGui::TextWrapped("Saved value \"%s\" isn't valid, so the game uses the default. Set it again to fix it.",
+                       u8(item.invalid).c_str());
+    ImGui::PopStyleColor();
+}
+
 namespace brand {
 constexpr ImVec4 rgb(int hex, float a = 1.0f)
 {
@@ -976,8 +1166,11 @@ int run(const std::wstring& root, const std::wstring& game_cmd)
                 if (app.installing) app.update_status = L"Wait for the update to finish.";
                 else running = false;
             }
+            // A .zip (or mod.ini / mod folder) dropped on the window is added like Add mod... does.
+            if (event.type == SDL_EVENT_DROP_FILE && event.drop.data) app.drop_file(wide(event.drop.data));
         }
         app.poll_work();
+        app.next_drop();
         if (app.quit_requested) running = false;
 
         ImGui_ImplSDLRenderer3_NewFrame();
@@ -1027,7 +1220,7 @@ int run(const std::wstring& root, const std::wstring& game_cmd)
             if (app.show_notice) {
                 ImGui::BeginDisabled(!idle || app.checking);
                 if (brand::button((first + "##notice").c_str(), ImVec2(stack_w, row_h), true, scale, small)) app.start_loader_update();
-                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Download, install and restart SWML. Close Stormworks first.");
+                if (ImGui::IsItemHovered()) wrapped_tooltip("Download, install and restart SWML. Close Stormworks first.");
                 ImGui::EndDisabled();
             } else {
                 ImGui::BeginDisabled(!idle || app.checking);
@@ -1039,7 +1232,7 @@ int run(const std::wstring& root, const std::wstring& game_cmd)
                 // mods update only on the latest SWML: this is the SWML update, as the button above
                 ImGui::BeginDisabled(!idle || app.checking);
                 if (brand::button((first + "##notice_all").c_str(), ImVec2(stack_w, row_h), true, scale, small)) app.start_loader_update();
-                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Mods update after SWML. Download, install and restart SWML. Close Stormworks first.");
+                if (ImGui::IsItemHovered()) wrapped_tooltip("Mods update after SWML. Download, install and restart SWML. Close Stormworks first.");
                 ImGui::EndDisabled();
             } else {
                 bool any_update = std::any_of(app.model.mods.begin(), app.model.mods.end(), [&](const Mod& m) { return app.model.can_update(m, app.index, app.have_index); });
@@ -1196,12 +1389,13 @@ int run(const std::wstring& root, const std::wstring& game_cmd)
                                     item.checked = checked;
                                     panel.save(item, checked ? L"1" : L"0");
                                 }
-                                if (ImGui::IsItemHovered() && !item.description.empty()) ImGui::SetTooltip("%s", u8(item.description).c_str());
+                                if (ImGui::IsItemHovered() && !item.description.empty()) wrapped_tooltip(u8(item.description).c_str());
+                                invalid_note(item);
                             } else {
                                 const std::string name = u8(item.label.empty() ? item.key : item.label);
                                 ImGui::AlignTextToFramePadding();
                                 ImGui::TextUnformatted(name.c_str());
-                                if (ImGui::IsItemHovered() && !item.description.empty()) ImGui::SetTooltip("%s", u8(item.description).c_str());
+                                if (ImGui::IsItemHovered() && !item.description.empty()) wrapped_tooltip(u8(item.description).c_str());
                                 if (ImGui::CalcTextSize(name.c_str()).x + gap <= column) ImGui::SameLine(column);
                                 else ImGui::SetCursorPosX(column); // own line, aligned with the other fields
                                 ImGui::SetNextItemWidth(-FLT_MIN);
@@ -1216,7 +1410,8 @@ int run(const std::wstring& root, const std::wstring& game_cmd)
                                     item.buffer = buffer;
                                     panel.save(item, wide(buffer));
                                 }
-                                if (ImGui::IsItemHovered() && !item.description.empty()) ImGui::SetTooltip("%s", u8(item.description).c_str());
+                                if (ImGui::IsItemHovered() && !item.description.empty()) wrapped_tooltip(u8(item.description).c_str());
+                                invalid_note(item);
                             }
                             ImGui::PopID();
                         }
@@ -1241,7 +1436,7 @@ int run(const std::wstring& root, const std::wstring& game_cmd)
         if (app.loader_outdated()) {
             ImGui::BeginDisabled(!idle || app.checking);
             if (ImGui::Button(u8(app.notice_text).c_str())) app.start_loader_update();
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Mods update after SWML. Download, install and restart SWML. Close Stormworks first.");
+            if (ImGui::IsItemHovered()) wrapped_tooltip("Mods update after SWML. Download, install and restart SWML. Close Stormworks first.");
             ImGui::EndDisabled();
         } else {
             ImGui::BeginDisabled(!idle || !sel || !app.model.can_update(*sel, app.index, app.have_index));
@@ -1263,13 +1458,11 @@ int run(const std::wstring& root, const std::wstring& game_cmd)
             float room = ImGui::GetContentRegionAvail().x - right;
             if (room > 0) ImGui::SetCursorPosX(ImGui::GetCursorPosX() + room);
         }
-        if (ImGui::Button("Diagnostics")) {
-            std::wstring error;
-            auto path = (fs::path(app.model.root) / "logs" / "doctor.json").wstring();
-            if (swml_manager::doctor(app.model.root, path, error)) swml_platform::open_text_file(path);
-            else app.open_popup(L"SWML", error);
-            app.reload_mods();
-        }
+        ImGui::BeginDisabled(app.saving_logs);
+        if (ImGui::Button("Diagnostics")) app.ask_save_logs();
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            wrapped_tooltip("Save the logs as a .zip to send to the SWML Discord when something goes wrong.");
         ImGui::SameLine(0, spacing);
         if (ImGui::Button("Open logs")) {
             auto logs = (fs::path(app.model.root) / "logs").wstring();
@@ -1305,8 +1498,8 @@ int run(const std::wstring& root, const std::wstring& game_cmd)
             ImGui::SameLine(0, 18 * scale);
             float room = ImGui::GetContentRegionAvail().x - need;
             if (room > 0) ImGui::SetCursorPosX(ImGui::GetCursorPosX() + room);
-            if (brand::link(discord)) swml_platform::open_external(L"https://discord.gg/bX4RzunsxC");
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("discord.gg/bX4RzunsxC");
+            if (brand::link(discord)) swml_platform::open_external(kDiscordInvite);
+            if (ImGui::IsItemHovered()) wrapped_tooltip("discord.gg/bX4RzunsxC");
         }
 
         ImGui::End();
@@ -1374,33 +1567,32 @@ int run(const std::wstring& root, const std::wstring& game_cmd)
             }
             ImGui::EndPopup();
         }
-        for (size_t i = 0; i < app.popups.size(); i++) ImGui::OpenPopup(app.popups[i].id.c_str());
-        for (size_t i = 0; i < app.popups.size();) {
-            auto& popup = app.popups[i];
+        // Only the front popup is shown (ImGui keeps one popup open per level); the rest wait their turn.
+        if (!app.popups.empty()) {
+            const auto& popup = app.popups.front();
+            ImGui::OpenPopup(popup.id.c_str());
             bool open = true;
+            int answer = -1;
             ImVec2 center = ImGui::GetMainViewport()->GetCenter();
             ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
             ImGui::SetNextWindowSize(ImVec2(std::min(560 * scale, viewport->WorkSize.x - 40 * scale), 0));
-            bool done = false;
             if (ImGui::BeginPopupModal(popup.id.c_str(), &open, ImGuiWindowFlags_AlwaysAutoResize)) {
                 ImGui::TextWrapped("%s", popup.message.c_str());
                 ImGui::Spacing();
                 if (popup.yes_no) {
-                    if (ImGui::Button("Yes", ImVec2(90 * scale, 0))) { app.popup_yes(popup.action, popup.payload); done = true; }
+                    auto width = [&](const std::string& label) {
+                        return ImVec2(std::max(90 * scale, ImGui::CalcTextSize(label.c_str()).x + 2 * style.FramePadding.x), 0);
+                    };
+                    if (ImGui::Button(popup.yes.c_str(), width(popup.yes))) answer = ANSWER_YES;
                     ImGui::SameLine(0, spacing);
-                    if (ImGui::Button("No", ImVec2(90 * scale, 0))) {
-                        if (popup.action == ACT_OVERWRITE || popup.action == ACT_TRUST_DLL) {
-                            if (!app.add_temp.empty()) swml_platform::remove_tree(app.add_temp, false);
-                            app.add_temp.clear();
-                        }
-                        done = true;
-                    }
-                } else if (ImGui::Button("OK", ImVec2(90 * scale, 0))) done = true;
-                if (done || !open) ImGui::CloseCurrentPopup();
+                    if (ImGui::Button(popup.no.c_str(), width(popup.no))) answer = ANSWER_NO;
+                } else if (ImGui::Button("OK", ImVec2(90 * scale, 0))) answer = ANSWER_YES;
+                if (answer >= 0 || !open) ImGui::CloseCurrentPopup();
                 ImGui::EndPopup();
             }
-            if (done || !open) app.popups.erase(app.popups.begin() + long(i));
-            else i++;
+            // Applied after the popup is closed and drawn: popups the answer opens are shown from the next frame.
+            if (answer >= 0) app.answer_popup(Answer(answer));
+            else if (!open) app.answer_popup(ANSWER_CLOSED);
         }
 
         // Path prompt fallback when no desktop file picker exists.

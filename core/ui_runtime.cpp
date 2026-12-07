@@ -54,6 +54,25 @@ bool valid_rect(const swml_ui_rect& r) {
         std::isfinite(r.height) && fabsf(r.x) <= 10000 && fabsf(r.y) <= 10000 &&
         r.width >= 0 && r.width <= 10000 && r.height >= 0 && r.height <= 10000;
 }
+bool safe_format(const char* format) {
+    if (!format) return true;
+    size_t length = strnlen_s(format, 33); if (!length || length > 32) return false;
+    int conversions = 0;
+    for (size_t i = 0; i < length; ++i) {
+        const unsigned char c = static_cast<unsigned char>(format[i]);
+        if (c < 0x20 || c > 0x7e) return false;
+        if (c != '%') continue;
+        if (++conversions > 1) return false;
+        if (i + 1 < length && format[i + 1] >= '0' && format[i + 1] <= '9') ++i;
+        if (i + 1 < length && format[i + 1] == '.') {
+            if (i + 2 >= length || format[i + 2] < '0' || format[i + 2] > '6') return false;
+            i += 2;
+        }
+        if (i + 1 >= length || format[i + 1] != 'f') return false;
+        ++i;
+    }
+    return conversions == 1;
+}
 bool same_rect(const swml_ui_rect& a, const swml_ui_rect& b) {
     return a.x == b.x && a.y == b.y && a.width == b.width && a.height == b.height && a.anchor == b.anchor;
 }
@@ -71,14 +90,19 @@ uint64_t bind(const std::shared_ptr<Root>& root, void* native) {
     auto existing = bound.find(key); if (existing != bound.end()) return existing->second;
     if (!native || nodes.size() >= 8192) return 0;
     auto creator = created.find(native);
-    if (creator != created.end() && creator->second.root != root->id) return 0;
     auto n = std::make_shared<Node>(); n->id = next_id++; n->native = native; n->root = root;
-    n->owned = creator != created.end(); nodes[n->id] = n; bound[key] = n->id;
+    n->owned = creator != created.end() && creator->second.root == root->id;
+    nodes[n->id] = n; bound[key] = n->id;
     native_handles[native].insert(n->id); root->bindings.insert(n->id);
     if (native == root->native) root->public_handle = n->id;
     return n->id;
 }
+bool foreign_created(const std::shared_ptr<Node>& n) {
+    auto creator = created.find(n->native);
+    return creator != created.end() && creator->second.root != n->root->id;
+}
 swml_result claim(const std::shared_ptr<Node>& n) {
+    if (foreign_created(n)) return SWML_DENIED;
     if (n->owned) return SWML_OK;
     auto it = claims.find(n->native);
     if (it != claims.end() && it->second != n->root->id) return SWML_CONFLICT;
@@ -165,6 +189,30 @@ void drop(swml_mod* m) {
 }
 bool enabled() { return backend_ready.load(); }
 bool controls_enabled() { return controls_ready.load(); }
+swml_result settings_page_active(swml_mod* m, swml_ui_handle id, int* out) {
+    if (!out) return SWML_INVALID;
+    *out = 0;
+    std::lock_guard lock(mutex); auto result = access(m); if (result != SWML_OK) return result;
+    auto n = node(id); if (!n) return SWML_NOT_FOUND;
+    bool active = false;
+    if (!backend().settings_page_active || !backend().settings_page_active(n->native, active)) return SWML_UNAVAILABLE;
+    *out = active ? 1 : 0;
+    return SWML_OK;
+}
+swml_result settings_page_events(swml_mod* m, swml_ui_handle id, SettingsPageEvents* out) {
+    if (!out) return SWML_INVALID;
+    *out = {};
+    std::lock_guard lock(mutex); auto result = access(m); if (result != SWML_OK) return result;
+    auto n = node(id); if (!n) return SWML_NOT_FOUND;
+    if (!backend().settings_page_events || !backend().settings_page_events(n->native, *out)) return SWML_UNAVAILABLE;
+    return SWML_OK;
+}
+swml_result settings_page_pending(swml_mod* m, swml_ui_handle id, int pending) {
+    std::lock_guard lock(mutex); auto result = access(m); if (result != SWML_OK) return result;
+    auto n = node(id); if (!n) return SWML_NOT_FOUND;
+    if (!backend().settings_page_pending || !backend().settings_page_pending(n->native, m, pending != 0)) return SWML_UNAVAILABLE;
+    return SWML_OK;
+}
 swml_result enable(swml_mod* m) {
     { std::lock_guard lock(mutex); if (!owners.contains(m)) return SWML_DENIED; }
     if (!backend_ready.load() && !backend().enable()) return SWML_UNAVAILABLE;
@@ -201,6 +249,7 @@ swml_result create(swml_mod* m, swml_ui_handle parent, const swml_ui_desc* d, sw
         !std::isfinite(d->font_size) || d->font_size <= 0 || d->font_size > 16 || d->text_align > 8 || (d->text && !utf8(d->text))) return SWML_INVALID;
     std::lock_guard lock(mutex); auto result = access(m); if (result != SWML_OK) return result;
     auto p = node(parent); if (!p) return SWML_NOT_FOUND;
+    if (foreign_created(p)) return SWML_DENIED;
     if (!backend().is_a(p->native, "mm_ui_element_composite") || backend().inspect(p->native).kind == SWML_UI_LABEL) return SWML_INVALID;
     size_t count = 0; for (const auto& [id, n] : nodes) if (n->root->watch->owner == m && n->owned) ++count;
     if (count >= 1024 || nodes.size() >= 8190 || created.size() >= 4090) return SWML_LIMIT;
@@ -214,21 +263,31 @@ swml_result create(swml_mod* m, swml_ui_handle parent, const swml_ui_desc* d, sw
     record_created(native, p->native, current->id);
     *out = bind(current, native); return *out ? SWML_OK : SWML_LIMIT;
 }
-swml_result create_control(swml_mod* m,swml_ui_handle parent,const swml_ui_control_desc* d,swml_ui_handle* out) {
+swml_result create_control(swml_mod* m,swml_ui_handle parent,const swml_ui_control_desc* given,swml_ui_handle* out) {
     if(out)*out=0;
-    if(!out||!d||d->size<sizeof(*d)||d->widget.size<sizeof(swml_ui_desc)||d->widget.kind<SWML_UI_CHECKBOX||d->widget.kind>SWML_UI_EDITBOX||
+    if(!out||!given||given->size<SWML_UI_CONTROL_DESC_BASE_SIZE)return SWML_INVALID;
+    swml_ui_control_desc copy{};memcpy(&copy,given,std::min<size_t>(given->size,sizeof(copy)));copy.size=sizeof(copy);
+    const auto* d=&copy;
+    const auto kind=d->widget.kind;const bool named=kind==SWML_UI_NAMED_SLIDER||kind==SWML_UI_NAMED_TOGGLE;
+    if(d->widget.size<sizeof(swml_ui_desc)||kind<SWML_UI_CHECKBOX||kind>SWML_UI_NAMED_TOGGLE||
         !valid_rect(d->widget.rect)||d->widget.rect.width<=0||d->widget.rect.height<=0||!d->widget.enabled||!utf8(d->value_json)||
         d->max_characters>4096||(d->allowed_characters&&!utf8(d->allowed_characters)))return SWML_INVALID;
+    if((named&&d->widget.text&&(!utf8(d->widget.text)||strnlen_s(d->widget.text,257)>256))||!safe_format(d->format)||
+        (d->format&&kind!=SWML_UI_SLIDER&&kind!=SWML_UI_NAMED_SLIDER))return SWML_INVALID;
+    if(d->text_scale!=0&&(!named||!std::isfinite(d->text_scale)||d->text_scale<0.5f||d->text_scale>1.5f))return SWML_INVALID;
     try {
-        auto value=swml_json::parse(d->value_json);auto kind=d->widget.kind;const auto& r=d->widget.rect;
+        auto value=swml_json::parse(d->value_json);const auto& r=d->widget.rect;
+        const bool slider=kind==SWML_UI_SLIDER||kind==SWML_UI_NAMED_SLIDER;
         if(kind==SWML_UI_CHECKBOX&&(!value.is_bool()||r.width!=r.height))return SWML_INVALID;
-        if(kind==SWML_UI_SLIDER&&(!value.is_number()||!std::isfinite(d->minimum)||!std::isfinite(d->maximum)||!std::isfinite(d->step)||
+        if(kind==SWML_UI_NAMED_TOGGLE&&(!value.is_bool()||r.width<=r.height))return SWML_INVALID;
+        if(slider&&(!value.is_number()||!std::isfinite(d->minimum)||!std::isfinite(d->maximum)||!std::isfinite(d->step)||
             d->step<0||fabs(d->minimum)>1000000||fabs(d->maximum)>1000000||float(d->minimum)>=float(d->maximum)||d->step>d->maximum-d->minimum||
             value.number()<d->minimum||value.number()>d->maximum||r.width<=r.height))return SWML_INVALID;
         uint32_t max_chars=d->max_characters?d->max_characters:255;
         if(kind==SWML_UI_EDITBOX&&(!value.is_string()||value.string().size()>max_chars||value.string().find_first_of("\r\n\0",0,3)!=std::string::npos))return SWML_INVALID;
         std::lock_guard lock(mutex);auto result=access(m);if(result!=SWML_OK)return result;
         auto p=node(parent);if(!p)return SWML_NOT_FOUND;
+        if(foreign_created(p))return SWML_DENIED;
         if(!backend().is_a(p->native,"mm_ui_element_composite")||backend().inspect(p->native).kind!=SWML_UI_CONTAINER)return SWML_INVALID;
         if(!backend().enable_control||!backend().create_control||!backend().control_value||!backend().control_set||!backend().enable_control(kind))return SWML_UNAVAILABLE;
         if(nodes.size()>=8190||created.size()>=4080||current->controls.size()>=256)return SWML_LIMIT;
@@ -262,12 +321,13 @@ swml_result value_set(swml_mod* m,swml_ui_handle id,const char* json) {
     try {
         auto value=swml_json::parse(json);std::lock_guard lock(mutex);auto result=access(m);if(result!=SWML_OK)return result;
         auto n=node(id);if(!n)return SWML_NOT_FOUND;if(!n->owned||!n->control_kind)return SWML_DENIED;
-        if(n->control_kind==SWML_UI_CHECKBOX&&!value.is_bool())return SWML_INVALID;
-        if(n->control_kind==SWML_UI_SLIDER&&(!value.is_number()||value.number()<n->minimum||value.number()>n->maximum))return SWML_INVALID;
+        if((n->control_kind==SWML_UI_CHECKBOX||n->control_kind==SWML_UI_NAMED_TOGGLE)&&!value.is_bool())return SWML_INVALID;
+        if((n->control_kind==SWML_UI_SLIDER||n->control_kind==SWML_UI_NAMED_SLIDER)&&
+            (!value.is_number()||value.number()<n->minimum||value.number()>n->maximum))return SWML_INVALID;
         if(n->control_kind==SWML_UI_EDITBOX&&(!value.is_string()||value.string().size()>n->max_characters||value.string().find_first_of("\r\n\0",0,3)!=std::string::npos))return SWML_INVALID;
         backend().control_set(n->native,value.is_string()?value.string():swml_json::dump(value),current->game);
         backend().control_value(n->native,n->control_value);return SWML_OK;
-    }catch(const std::exception&){return SWML_INVALID;}
+    }catch(const std::exception&){return SWML_INVALID;}catch(...){return SWML_UNAVAILABLE;} // native layout check failed
 }
 swml_result destroy(swml_mod* m, swml_ui_handle id) {
     std::lock_guard lock(mutex); auto result = access(m); if (result != SWML_OK) return result;

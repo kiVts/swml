@@ -998,3 +998,30 @@ bool core_multiplayer_choose(bool connect) {
     pump(GetTickCount64(), true);
     return true;
 }
+uint32_t core_session_rules() {
+    // Joined to another game: that host's rules as it sent them. A host without SWML lets players without SWML in by
+    // definition; a host whose details haven't arrived (or an older SWML that sends none) is treated the same way.
+    {
+        std::lock_guard lock(mutex);
+        for (const auto& [id, j] : joins) {
+            if (!j.role_known || !j.joining || !j.cleared) continue;
+            if (j.vanilla) return SWML_SESSION_JOINED | SWML_SESSION_VANILLA_PLAYERS | SWML_SESSION_MISMATCHING_MODS;
+            if (!j.have_remote || j.remote.role != swml_join::Role::host) return SWML_SESSION_JOINED | SWML_SESSION_VANILLA_PLAYERS;
+            return SWML_SESSION_JOINED | (j.remote.rules.allow_vanilla_clients ? SWML_SESSION_VANILLA_PLAYERS : 0u) |
+                   (j.remote.rules.allow_mismatching_mods ? SWML_SESSION_MISMATCHING_MODS : 0u);
+        }
+    }
+    // Single player or hosting: this PC's own swml.ini [server] rules (read at most once a second).
+    static std::atomic<uint64_t> read_at{0};
+    static std::atomic<uint32_t> own{0};
+    const uint64_t now = GetTickCount64();
+    if (!read_at.load(std::memory_order_relaxed) || now - read_at.load(std::memory_order_relaxed) >= 1000) {
+        auto settings = core_join_settings();
+        if (!settings.password.empty()) SecureZeroMemory(settings.password.data(), settings.password.size());
+        own.store((settings.rules.allow_vanilla_clients ? SWML_SESSION_VANILLA_PLAYERS : 0u) |
+                      (settings.rules.allow_mismatching_mods ? SWML_SESSION_MISMATCHING_MODS : 0u),
+                  std::memory_order_relaxed);
+        read_at.store(now ? now : 1, std::memory_order_relaxed);
+    }
+    return own.load(std::memory_order_relaxed);
+}

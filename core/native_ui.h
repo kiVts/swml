@@ -3,6 +3,10 @@
 #include <string>
 #include <vector>
 
+// When the game's settings view last saved, reset or opened a General page (sequence numbers, newer is larger; 0 =
+// never). Save and Reset count only while General is the open tab: the game's buttons act on the open tab alone.
+struct SettingsPageEvents { uint64_t saved = 0, reset = 0, opened = 0; };
+
 // Backend contract; all object methods are called ONLY at native UI boundaries.
 // The mock backend in tests validates registry behavior without starting Stormworks.
 struct NativeUiBackend {
@@ -29,6 +33,11 @@ struct NativeUiBackend {
     void (*control_configure)(void*, const swml_ui_control_desc&, uintptr_t game) = nullptr;
     // Colours (native AABBGGRR) of a label's markup styles <1>..<count> (count <= 3). false: not a label with styles.
     bool (*text_styles)(void*, const uint32_t* colors, int count) = nullptr;
+    bool (*settings_page_active)(void*, bool&) = nullptr;
+    // false: the view's Apply/Save, Reset and show bindings are unavailable (rows then keep saving immediately).
+    bool (*settings_page_events)(void*, SettingsPageEvents&) = nullptr;
+    // An owner's rows on a General page differ from what is saved: the view's Apply/Save enables as for its own rows.
+    bool (*settings_page_pending)(void* page, const void* owner, bool pending) = nullptr;
 };
 const NativeUiBackend& native_ui_backend();
 
@@ -58,6 +67,10 @@ swml_result create_control(swml_mod*, swml_ui_handle, const swml_ui_control_desc
 swml_result value_get(swml_mod*, swml_ui_handle, char*, uint32_t, uint32_t*);
 swml_result value_set(swml_mod*, swml_ui_handle, const char*);
 bool controls_enabled();
+swml_result settings_page_active(swml_mod*, swml_ui_handle, int*);
+// Core only: SWML_UNAVAILABLE when the settings view's own buttons can't be followed on this build.
+swml_result settings_page_events(swml_mod*, swml_ui_handle, SettingsPageEvents*);
+swml_result settings_page_pending(swml_mod*, swml_ui_handle, int pending);
 // Called by the native backend; UI root records and generation handles are invalidated on teardown.
 void update(void*, uintptr_t game);
 void deleting(void*);

@@ -267,7 +267,7 @@ inline void scalarmult(Point& p, Point q, const uint8_t* s)
 }
 inline void scalarbase(Point& p, const uint8_t* s)
 {
-    Point q;
+    Point q{}; // every field is set below; zeroed so static checkers can see it
     set(q.v[0], kX);
     set(q.v[1], kY);
     set(q.v[2], kGf1);

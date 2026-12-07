@@ -19,6 +19,7 @@ std::map<std::string, Command> commands;
 uint64_t capabilities() {
     return SWML_V3_CAP_COMMANDS | SWML_V3_CAP_SETTINGS_WRITE | SWML_V3_CAP_LOGGING | SWML_V3_CAP_UI_APPLICATION_CONTEXT |
            SWML_V3_CAP_UI_TEXT_AUTO_HEIGHT | SWML_V3_CAP_UI_BUTTON_RESIZE | SWML_V3_CAP_UI_STATIC_TEXT_OBSERVER |
+           SWML_V3_CAP_UI_ROUNDED_RESIZE | SWML_V3_CAP_UI_FOREIGN_INSPECTION |
            (sdk_ui::enabled() ? uint64_t(SWML_V3_CAP_NATIVE_UI) : 0);
 }
 bool registered(swml_mod* m) { std::lock_guard lock(mutex); return owners.contains(m); }

@@ -28,3 +28,5 @@ struct JoinOffer {
 JoinOffer core_multiplayer_offer();
 // The player's answer. Connect is refused (false) while the offer has problems. Cancel ends the join.
 bool core_multiplayer_choose(bool connect);
+// The current session's join rules as SWML_SESSION_* flags (swml_api session_rules); any thread.
+uint32_t core_session_rules();

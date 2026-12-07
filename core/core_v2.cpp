@@ -464,6 +464,11 @@ void core_v2_ready() {
 void core_v2_dispatch(uint32_t lane, const char* topic, const void* data, uint32_t size) {
     deliver(lane, topic, "swml", data, size);
 }
+bool core_v2_has_listeners(const char* topic) {
+    std::lock_guard lock(g_mutex);
+    auto it = g_topics.find(topic);
+    return it != g_topics.end() && !it->second.empty();
+}
 swml_result core_v2_queue_builtin(const char* topic,const void* data,uint32_t size) {
     if(!named(topic)||!std::string_view(topic).starts_with("swml.")||size>SWML_MAX_PAYLOAD||(size&&!data))return SWML_INVALID;
     std::lock_guard lock(g_mutex);if(!(capabilities()&SWML_CAP_GAME_LOOP))return SWML_UNAVAILABLE;

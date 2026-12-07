@@ -162,6 +162,49 @@ LPTOP_LEVEL_EXCEPTION_FILTER WINAPI set_filter_detour(LPTOP_LEVEL_EXCEPTION_FILT
     return g_game_filter.exchange(f); // keep ours installed; call the game's after ours
 }
 
+// Exit record. Logged before the original runs, while every other thread still lives (so the log lock can be taken
+// as usual); once per process: RtlExitUserProcess ends in NtTerminateProcess, not in the TerminateProcess hooked here.
+using ExitUser_t = void(NTAPI*)(LONG); // NTSTATUS
+using Terminate_t = BOOL(WINAPI*)(HANDLE, UINT);
+ExitUser_t g_orig_exit_user = nullptr;
+Terminate_t g_orig_terminate = nullptr;
+std::atomic<bool> g_exit_logged{false};
+
+__declspec(noinline) void log_exit(const char* how, unsigned long code)
+{
+    if (g_exit_logged.exchange(true)) return;
+    void* frames[8] = {};
+    USHORT n = RtlCaptureStackBackTrace(2, 8, frames, nullptr); // skip log_exit and the detour
+    std::string callers;
+    for (USHORT i = 0; i < n; i++) {
+        char f[160];
+        describe(reinterpret_cast<uintptr_t>(frames[i]), f, sizeof(f));
+        callers += i ? " <- " : "";
+        callers += f;
+    }
+    swlog("exit: %s(%lu / 0x%08lx) on thread %lu, called from %s", how, code, code, GetCurrentThreadId(),
+          callers.empty() ? "?" : callers.c_str());
+}
+
+void NTAPI exit_user_detour(LONG status)
+{
+    log_exit("ExitProcess", static_cast<unsigned long>(status));
+    g_orig_exit_user(status);
+}
+
+BOOL WINAPI terminate_detour(HANDLE process, UINT code)
+{
+    if (process == GetCurrentProcess() || GetProcessId(process) == GetCurrentProcessId()) log_exit("TerminateProcess", code);
+    return g_orig_terminate(process, code);
+}
+
+bool hook_export(const wchar_t* module, const char* name, void* detour, void** orig)
+{
+    HMODULE m = GetModuleHandleW(module);
+    void* target = m ? reinterpret_cast<void*>(GetProcAddress(m, name)) : nullptr;
+    return target && MH_CreateHook(target, detour, orig) == MH_OK;
+}
+
 // Dumps hold process memory (player names, Steam IDs): at start only the newest kKeepDumps - 1 stay in the logs
 // folder, so with this session's own at most kKeepDumps.
 void prune_dumps()
@@ -192,5 +235,16 @@ void core_crash_install()
     bool ok = target && MH_CreateHook(target, reinterpret_cast<void*>(&set_filter_detour), reinterpret_cast<void**>(&g_orig_set_filter)) == MH_OK;
     swlog("crash capture: on (game filter %p chained, filter guard %s; dumps go to logs\\crash_<time>.dmp)",
           static_cast<void*>(g_game_filter.load()), ok ? "OK" : "FAILED");
+
+    // TerminateProcess from kernelbase: kernel32's export forwards there, and DLLs importing the api sets call it directly.
+    bool exit_ok = hook_export(L"ntdll.dll", "RtlExitUserProcess", reinterpret_cast<void*>(&exit_user_detour),
+                               reinterpret_cast<void**>(&g_orig_exit_user));
+    bool term_ok = hook_export(L"kernelbase.dll", "TerminateProcess", reinterpret_cast<void*>(&terminate_detour),
+                               reinterpret_cast<void**>(&g_orig_terminate)) ||
+                   hook_export(L"kernel32.dll", "TerminateProcess", reinterpret_cast<void*>(&terminate_detour),
+                               reinterpret_cast<void**>(&g_orig_terminate));
+    swlog("exit record: ExitProcess %s, TerminateProcess %s (an \"exit:\" line when the game ends itself; a log that stops "
+          "with neither it nor a CRASH line: killed from outside or a fail-fast, see Windows' Event Viewer)",
+          exit_ok ? "OK" : "off", term_ok ? "OK" : "off");
 }
 

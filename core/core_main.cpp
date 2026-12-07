@@ -21,6 +21,7 @@
 #include "core_v2.h"
 #include "core_v3.h"
 #include "core_v4.h"
+#include "render_scene.h"
 #include "core_port.h"
 #include "log_sessions.h"
 #include "log_redact.h"
@@ -107,6 +108,13 @@ std::string narrow(const std::wstring& w)
 }
 
 // --- API implementation ----------------------------------------------------------------------
+int api_session_rules(swml_session_rules* out)
+{
+    if (!out || out->size < sizeof(swml_session_rules)) return 0;
+    out->size = sizeof(swml_session_rules);
+    out->flags = core_session_rules();
+    return 1;
+}
 void api_log(swml_mod* m, const char* msg) { core_log(m ? m->id.c_str() : "?", msg); }
 const wchar_t* api_mod_dir(swml_mod* m) { return m->dir.c_str(); }
 const wchar_t* api_logs_dir() { return g_logs.c_str(); }
@@ -254,6 +262,7 @@ const swml_api g_api = {
     [](swml_mod* m, const char* text, uint32_t color) { core_status_line_set(m, text, color); },
     &api_host_info,
     &api_unhook,
+    &api_session_rules,
 };
 
 // --- start-up ----------------------------------------------------------------------------------
@@ -690,6 +699,7 @@ DWORD WINAPI init_thread(void*)
     }
     // The status display and the joining-screen notice are game UI: a dedicated server has none.
     if (!g_dedicated_server && !core_status_install()) swml_health::note_fault();
+    if (!g_dedicated_server) core_render_scene_install(); // its own log line; off is not a fault (game render code changed)
     if (!g_dedicated_server && multiplayer_protected && !core_join_notice_install()) swml_health::note_fault();
     if (multiplayer_protected) load_mods();
     uint32_t loaded = 0;
