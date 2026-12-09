@@ -1,16 +1,15 @@
 #pragma once
-// Opt-in native property editors and shared advanced-text sizing.
-// Strings use the native multiline row and its write-back slot. Scalars retain
-// their native single-line object and parsing/write-back contracts while their
-// property rows expand below the label. See native_single_line.h for viewports.
 #include "hooks.h"
+#include "log.h"
 #include "resolve.h"
 #include "native_text_field_signatures.h"
+#include "native_ui_controls.h"
 #include "native_ui_focus.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <iterator>
 #include <map>
 #include <set>
 #include <string>
@@ -55,6 +54,9 @@ struct Bindings {
     Options options;
     void (*log)(const char*, ...) = nullptr;
     bool active = false;
+    // 1.15.28 family: the game scrolls simple boxes; text size reaches them through the content init.
+    bool native_scrolling = false;
+    Init original_content_init = nullptr;
 };
 inline Bindings& bindings() { static Bindings b; return b; }
 struct Request {
@@ -178,7 +180,9 @@ inline void scalar_row_init(void* row, uintptr_t application, Init original, boo
         return;
     }
     field<float>(row, 0x58) = field<float>(row, 0x10);
-    Request request{row, true, false, true, number};
+    // Where the game scrolls one-line boxes itself, every scalar row keeps the game's one-line height: a taller box
+    // would only center that one line in it (the SDK's top-aligned viewport is what used the configured height).
+    Request request{row, true, false, true, number || b.native_scrolling};
     Scope scope(request);
     original(row, application);
     auto* label = field<void*>(row, 0x80);
@@ -226,6 +230,15 @@ inline void row_init(void* row, uintptr_t application) {
     // Parent layout sees the total extent before placing subsequent rows.
     field<float>(row, 0x14) = std::max(.075f, field<float>(label, 0x14)) + .025f + b.options.box_height;
 }
+constexpr size_t kContentRequestedScale1528 = 0xd0;
+inline void content_init(void* content, uintptr_t application) {
+    auto& b = bindings();
+    const float requested = content ? field<float>(content, kContentRequestedScale1528) : 0.f;
+    const bool scale = b.active && b.native_scrolling && std::isfinite(requested) && requested > 0;
+    if (scale) field<float>(content, kContentRequestedScale1528) = requested * b.options.font_scale;
+    b.original_content_init(content, application);
+    if (scale) field<float>(content, kContentRequestedScale1528) = requested;
+}
 inline bool matches(uintptr_t address, const char* pattern) {
     const auto* bytes = reinterpret_cast<const uint8_t*>(address);
     auto hex = [](char c) { return c <= '9' ? c - '0' : c - 'A' + 10; };
@@ -236,12 +249,31 @@ inline bool matches(uintptr_t address, const char* pattern) {
     }
     return true;
 }
-inline bool resolve_contracts(std::map<std::string, uintptr_t>& functions) {
-    for (const auto& sig : kNativeTextFieldSignatures) {
-        const auto table = sig.rtti ? native_find_vtable(sig.rtti) : 0;
-        const auto address = sig.rtti ? (table ? reinterpret_cast<const uintptr_t*>(table)[sig.slot] : 0) : native_find_pattern(sig.scan);
-        if (!address) return false;
-        const auto bytes = (strlen(sig.full) + 1) / 3;
+inline const char*& unavailable_reason() { static const char* reason = nullptr; return reason; }
+inline bool refuse(const char* reason, const char* name = "") {
+    unavailable_reason() = reason;
+    swlog("text fields: %s%s%s", reason, *name ? ": " : "", name);
+    return false;
+}
+// Game 1.15.28's edit box insert (the SDK 4 control signatures' 1.15.28 family): it advances the game's own visible
+// range after every typed character. Present means the game scrolls single-line text boxes natively.
+inline bool game_scrolls_text_boxes() {
+    for (const auto& sig : kNativeControlEdit1528)
+        if (!strcmp(sig.name, "edit_insert")) return native_find_pattern(sig.pattern) != 0;
+    return false;
+}
+// The resolved functions are the 1.15.28 family's (the game scrolls simple boxes; see the top of this file).
+inline bool scrolling_family(const std::map<std::string, uintptr_t>& functions) {
+    return functions.count("content_init") != 0;
+}
+inline bool resolve_family(const NativeTextFieldSignature* signatures, size_t count,
+                           const NativeTextFieldCallSignature* calls, size_t call_count,
+                           std::map<std::string, uintptr_t>& functions) {
+    for (const auto* sig = signatures; sig != signatures + count; ++sig) {
+        const auto table = sig->rtti ? native_find_vtable(sig->rtti) : 0;
+        const auto address = sig->rtti ? (table ? reinterpret_cast<const uintptr_t*>(table)[sig->slot] : 0) : native_find_pattern(sig->scan);
+        if (!address) return refuse("off: native text-field contract changed", sig->name);
+        const auto bytes = (strlen(sig->full) + 1) / 3;
         const auto limit = address + bytes;
         // MSVC splits editor_update and text_wrap into contiguous chained
         // unwind fragments. Check the complete readable code extent, not only
@@ -251,19 +283,31 @@ inline bool resolve_contracts(std::map<std::string, uintptr_t>& functions) {
         auto cursor = bytes <= 512 ? limit : address;
         for (unsigned fragment = 0; cursor < limit && fragment < 16; ++fragment) {
             uintptr_t begin = 0, end = 0;
-            if (!native_function_bounds(cursor, &begin, &end) || begin != cursor || end <= cursor) return false;
+            if (!native_function_bounds(cursor, &begin, &end) || begin != cursor || end <= cursor)
+                return refuse("off: native text-field contract changed", sig->name);
             cursor = end;
         }
-        if (cursor < limit || !matches(address, sig.full)) return false;
-        functions[sig.name] = address;
+        if (cursor < limit || !matches(address, sig->full)) return refuse("off: native text-field contract changed", sig->name);
+        functions[sig->name] = address;
     }
-    for (const auto& call : kNativeTextFieldCalls) {
-        const auto at = functions[call.caller] + call.offset;
+    for (const auto* call = calls; call != calls + call_count; ++call) {
+        const auto caller = functions.find(call->caller), callee = functions.find(call->callee);
+        if (caller == functions.end() || callee == functions.end()) return refuse("off: native text-field call changed", call->caller);
+        const auto at = caller->second + call->offset;
         int32_t displacement = 0;
         memcpy(&displacement, reinterpret_cast<const void*>(at + 1), sizeof(displacement));
-        if (*reinterpret_cast<const uint8_t*>(at) != 0xe8 || at + 5 + displacement != functions[call.callee]) return false;
+        if (*reinterpret_cast<const uint8_t*>(at) != 0xe8 || at + 5 + displacement != callee->second)
+            return refuse("off: native text-field call changed", call->caller);
     }
     return true;
+}
+inline bool resolve_contracts(std::map<std::string, uintptr_t>& functions) {
+    unavailable_reason() = nullptr;
+    if (game_scrolls_text_boxes())
+        return resolve_family(kNativeTextFieldSignatures1528, std::size(kNativeTextFieldSignatures1528),
+                              kNativeTextFieldCalls1528, std::size(kNativeTextFieldCalls1528), functions);
+    return resolve_family(kNativeTextFieldSignatures, std::size(kNativeTextFieldSignatures),
+                          kNativeTextFieldCalls, std::size(kNativeTextFieldCalls), functions);
 }
 } // namespace detail
 
@@ -272,6 +316,8 @@ inline bool install(Options options = {}, std::map<std::string, uintptr_t> funct
     auto& b = bindings();
     if (b.active || !valid(options)) return false;
     if (functions.empty() && !resolve_contracts(functions)) return false;
+    const bool scrolling = scrolling_family(functions);
+    auto function = [&](const char* name) { const auto found = functions.find(name); return found == functions.end() ? 0 : found->second; };
     b.row_table = native_find_vtable("c_ui_properties_element_text_string");
     b.multiline_table = native_find_vtable("c_ui_properties_element_text_string_multiline");
     b.float_table = native_find_vtable("c_ui_properties_element_text_float");
@@ -280,40 +326,72 @@ inline bool install(Options options = {}, std::map<std::string, uintptr_t> funct
     if (!b.row_table || !b.multiline_table || !b.float_table || !b.expression_table || !b.bool_expression_table) return false;
     const auto* row = reinterpret_cast<const uintptr_t*>(b.row_table);
     const auto* multiline = reinterpret_cast<const uintptr_t*>(b.multiline_table);
-    if (row[0] != functions["row_delete"] || row[1] != functions["row_init"] ||
-        row[37] != functions["row_write"] || multiline[0] != row[0] ||
-        multiline[1] != functions["multiline_init"] || multiline[37] != functions["multiline_write"]) return false;
+    // The write-back slots of the ordinary and scalar rows are pinned in the original family only: the bridge
+    // never calls or changes them (string rows switch to the multiline write-back, verified on both families).
+    if (row[0] != function("row_delete") || row[1] != function("row_init") ||
+        (!scrolling && row[37] != function("row_write")) || multiline[0] != row[0] ||
+        multiline[1] != function("multiline_init") || multiline[37] != function("multiline_write")) return false;
     for (size_t slot = 2; slot < 37; ++slot) if (row[slot] != multiline[slot]) return false;
     for (const auto& [table, init, write] : {
         std::tuple{b.float_table, "float_init", "float_write"},
         std::tuple{b.expression_table, "expression_init", "expression_write"},
         std::tuple{b.bool_expression_table, "bool_expression_init", "bool_expression_write"}}) {
         const auto* methods = reinterpret_cast<const uintptr_t*>(table);
-        if (methods[1] != functions[init] || methods[37] != functions[write]) return false;
+        if (!function(init) || methods[1] != function(init) || (!scrolling && methods[37] != function(write))) return false;
     }
     const auto advanced = native_find_vtable("c_ui_element_editbox_adv");
     const auto text = native_find_vtable("c_ui_element_editbox_adv_text");
-    if (!advanced || !text || reinterpret_cast<const uintptr_t*>(advanced)[1] != functions["editor_init"] ||
-        reinterpret_cast<const uintptr_t*>(advanced)[3] != functions["editor_update"] ||
-        reinterpret_cast<const uintptr_t*>(text)[1] != functions["text_init"] ||
-        reinterpret_cast<const uintptr_t*>(text)[0] != functions["text_delete"] ||
-        reinterpret_cast<const uintptr_t*>(text)[20] != functions["text_key"] ||
-        reinterpret_cast<const uintptr_t*>(text)[23] != functions["text_repeat"]) return false;
+    if (!advanced || !text || reinterpret_cast<const uintptr_t*>(advanced)[1] != function("editor_init") ||
+        (!scrolling && reinterpret_cast<const uintptr_t*>(advanced)[3] != function("editor_update")) ||
+        reinterpret_cast<const uintptr_t*>(text)[1] != function("text_init") ||
+        reinterpret_cast<const uintptr_t*>(text)[0] != function("text_delete") ||
+        reinterpret_cast<const uintptr_t*>(text)[20] != function("text_key") ||
+        reinterpret_cast<const uintptr_t*>(text)[23] != function("text_repeat")) return false;
+    if (scrolling) {
+        const auto content = native_find_vtable("mm_ui_element_editbox");
+        const auto derived = native_find_vtable("editbox_content@c_ui_element_editbox");
+        if (!content || !derived || !function("content_init") ||
+            reinterpret_cast<const uintptr_t*>(content)[1] != function("content_init") ||
+            reinterpret_cast<const uintptr_t*>(derived)[1] != function("content_init")) return false;
+    }
     b.options = options;
+    b.native_scrolling = scrolling;
+    struct Hook { const char* name; void* detour; void** original; };
+    const Hook hooks[] = {
+        {"editor_ctor", reinterpret_cast<void*>(editor_ctor), reinterpret_cast<void**>(&b.original_editor)},
+        {"text_ctor", reinterpret_cast<void*>(text_ctor), reinterpret_cast<void**>(&b.original_text)},
+        {"text_init", reinterpret_cast<void*>(text_init), reinterpret_cast<void**>(&b.original_text_init)},
+        {"simple_editor_ctor", reinterpret_cast<void*>(simple_editor_ctor), reinterpret_cast<void**>(&b.original_simple_editor)},
+        {"float_init", reinterpret_cast<void*>(float_row_init), reinterpret_cast<void**>(&b.original_float)},
+        {"expression_init", reinterpret_cast<void*>(expression_row_init), reinterpret_cast<void**>(&b.original_expression)},
+        {"bool_expression_init", reinterpret_cast<void*>(bool_expression_row_init), reinterpret_cast<void**>(&b.original_bool_expression)},
+        {"text_key", reinterpret_cast<void*>(key), reinterpret_cast<void**>(&b.original_key)},
+        {"text_repeat", reinterpret_cast<void*>(repeat), reinterpret_cast<void**>(&b.original_repeat)},
+        {"text_delete", reinterpret_cast<void*>(text_delete), reinterpret_cast<void**>(&b.original_text_delete)},
+        {"multiline_init", reinterpret_cast<void*>(row_init), reinterpret_cast<void**>(&b.multiline_init)},
+        {"row_init", reinterpret_cast<void*>(row_init), reinterpret_cast<void**>(&b.original_row)},
+        {"content_init", reinterpret_cast<void*>(content_init), reinterpret_cast<void**>(&b.original_content_init)},
+    };
     // Activate only after the complete bridge is installed. Partial hooks pass
     // through to their originals without reading or changing native fields.
-    if (!hook_address(functions["editor_ctor"], reinterpret_cast<void*>(editor_ctor), reinterpret_cast<void**>(&b.original_editor)) ||
-        !hook_address(functions["text_ctor"], reinterpret_cast<void*>(text_ctor), reinterpret_cast<void**>(&b.original_text)) ||
-        !hook_address(functions["text_init"], reinterpret_cast<void*>(text_init), reinterpret_cast<void**>(&b.original_text_init)) ||
-        !hook_address(functions["simple_editor_ctor"], reinterpret_cast<void*>(simple_editor_ctor), reinterpret_cast<void**>(&b.original_simple_editor)) ||
-        !hook_address(functions["float_init"], reinterpret_cast<void*>(float_row_init), reinterpret_cast<void**>(&b.original_float)) ||
-        !hook_address(functions["expression_init"], reinterpret_cast<void*>(expression_row_init), reinterpret_cast<void**>(&b.original_expression)) ||
-        !hook_address(functions["bool_expression_init"], reinterpret_cast<void*>(bool_expression_row_init), reinterpret_cast<void**>(&b.original_bool_expression)) ||
-        !hook_address(functions["text_key"], reinterpret_cast<void*>(key), reinterpret_cast<void**>(&b.original_key)) ||
-        !hook_address(functions["text_repeat"], reinterpret_cast<void*>(repeat), reinterpret_cast<void**>(&b.original_repeat)) ||
-        !hook_address(functions["text_delete"], reinterpret_cast<void*>(text_delete), reinterpret_cast<void**>(&b.original_text_delete)) ||
-        !hook_address(functions["multiline_init"], reinterpret_cast<void*>(row_init), reinterpret_cast<void**>(&b.multiline_init)) ||
-        !hook_address(functions["row_init"], reinterpret_cast<void*>(row_init), reinterpret_cast<void**>(&b.original_row))) return false;
+    if (!scrolling) {
+        for (const auto& hook : hooks)
+            if (strcmp(hook.name, "content_init") && !hook_address(function(hook.name), hook.detour, hook.original)) return false;
+        b.active = true;
+        return true;
+    }
+    // 1.15.28 family: the text boxes are the game's own now and another mod may change the same functions. Step aside
+    // as a whole (nothing of ours stays hooked) when one already does; a later hook by another mod takes ours off one
+    // at a time, and each detour alone passes through when the others are gone.
+    size_t hooked = 0;
+    for (const auto& hook : hooks) {
+        const auto result = hook_address_yielding(function(hook.name), hook.detour, hook.original);
+        if (result == HookYield::hooked) { ++hooked; continue; }
+        for (size_t i = 0; i < hooked; ++i) unhook_address(function(hooks[i].name));
+        b.native_scrolling = false;
+        return refuse(result == HookYield::stepped_aside ? "off: another mod already changes the game's text boxes"
+                                                         : "off: could not hook a text-field function", hook.name);
+    }
     b.active = true;
     return true;
 }

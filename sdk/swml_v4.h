@@ -1,4 +1,4 @@
-/* SDK 4: versioned C ABI. Every returned text buffer uses UTF-8 and needed
+﻿/* SDK 4: versioned C ABI. Every returned text buffer uses UTF-8 and needed
  * includes its terminating NUL. JSON operations use the documented bounded
  * schema subset; see V4.md. No C++ object crosses this boundary. */
 #ifndef SWML_V4_H

@@ -4,6 +4,7 @@
 #include "resolve.h"
 #include <intrin.h>
 #include <cstdint>
+#include <cstring>
 
 namespace swml4::draw {
 
@@ -24,6 +25,20 @@ inline constexpr const char* kLinePattern =
     "F2 41 0F 10 09 48 8B F9 F2 41 0F 10 20 4C 8B F2 F3 0F 10 05 ?? ?? ?? ??";
 inline constexpr const char* kFlightSitePattern = "E8 ?? ?? ?? ?? 4C 8B C8 48 8D 9E A0 01 00 00 8B 83 F8 00 00 00 8D 48 FF";
 inline constexpr const char* kAspectPattern = "F3 0F 10 96 00 09 00 00 48 8D 4D ?? E8";
+inline constexpr const char* kAspectLoadPattern = "F3 0F 10 96 ?? ?? 00 00 48 8D 4D ?? E8";
+inline uint32_t g_aspect_offset = 0;
+// The renderer's UI aspect offset as the game's code reads it; 0 when the load isn't recognised (then nothing that needs
+// the aspect may run). Resolve it before the render thread uses ui_aspect (an install does, through its checks).
+inline uint32_t aspect_offset()
+{
+    if (!g_aspect_offset) {
+        const uintptr_t at = native_find_pattern(kAspectLoadPattern);
+        int32_t d = 0;
+        if (at) memcpy(&d, reinterpret_cast<const void*>(at + 4), 4);
+        if (d > 0 && d < 0x10000 && (d & 3) == 0) g_aspect_offset = uint32_t(d);
+    }
+    return g_aspect_offset;
+}
 
 // clip = vp * (p + shift): pick shift near the points and pass points minus shift, so floats keep their precision.
 struct CameraBlock {
@@ -56,7 +71,8 @@ inline void line(const Pass& pass, const double a[3], const double b[3], Color c
 
 inline float ui_aspect(const Pass& pass)
 {
-    return *reinterpret_cast<const float*>(static_cast<const uint8_t*>(pass.renderer) + 0x900);
+    const uint32_t at = aspect_offset();
+    return at ? *reinterpret_cast<const float*>(static_cast<const uint8_t*>(pass.renderer) + at) : 0.0f;
 }
 inline void ndc_to_ui(float aspect, float nx, float ny, float* x, float* y)
 {
@@ -105,7 +121,7 @@ inline bool on_flight(PassCallback callback)
         return false;
     }
     const uintptr_t site = native_find_pattern(kFlightSitePattern);
-    if (!site || !native_find_pattern(kAspectPattern)) {
+    if (!site || !aspect_offset()) {
         swlog("native draw: flight pass not recognised");
         return false;
     }

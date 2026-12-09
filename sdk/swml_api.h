@@ -43,7 +43,16 @@ typedef struct swml_port_info {
     uint32_t table_build;
     uint32_t sig_build;
     uint32_t field_build;    /* port_fields.h's build */
+    /* In (callers set it before port_info; older SDKs pass a smaller size and lack it): the newest game build whose
+     * changed game contracts (layouts, arguments, event ids, not only moved code) the calling mod was ported across.
+     * On a game build at or after the core's own such build, a caller older than it gets no port data (port_info
+     * returns 0) and keeps its own: the core's addresses for that build would re-enable its parts against contracts
+     * it doesn't know. Older cores leave it alone and answer as before. */
+    uint32_t contract_build;
 } swml_port_info;
+#define SWML_PORT_INFO_V1_SIZE ((uint32_t)offsetof(swml_port_info, contract_build))
+/* The newest contract-changing game build (client PE timestamp) this SDK / core was ported across: 1.15.28. */
+#define SWML_GAME_CONTRACT_BUILD 0x6b17ced0u
 typedef struct swml_port_range { uint32_t old_rva, size, new_rva; } swml_port_range; /* new_rva ~0u: known, not found */
 typedef struct swml_port_field { char owner[16]; uint32_t original, value; } swml_port_field; /* value ~0u: unresolved */
 
@@ -147,6 +156,12 @@ typedef struct swml_api {
     /* Optional (check SWML_API_HAS_SESSION_RULES): what the current game session lets in (see swml_session_rules);
      * returns 1, or 0 when out->size is smaller than the first swml_session_rules. Any thread; cheap. */
     int (*session_rules)(swml_session_rules* out);
+    /* Optional (check SWML_API_HAS_HOOK_YIELDING): hook, for a fix that steps aside when another mod also changes the
+     * same game function (that mod, or the game, may have its own fix). Returns 0 on failure, 1 when hooked, 2 when
+     * another mod's ordinary hook is already on target (nothing hooked). Once hooked, the link is taken off again
+     * (logged in this mod's log) when another mod's ordinary hook joins target, at start-up or later. Between
+     * yielding hooks of several mods the first one stays. */
+    int (*hook_yielding)(swml_mod* mod, void* target, void* detour, void** original, const char* what);
 } swml_api;
 
 #define SWML_API_V1_SIZE ((uint32_t)offsetof(swml_api, v2))
@@ -161,6 +176,7 @@ typedef struct swml_api {
 #define SWML_API_HAS_PORT(api) ((api) && (api)->size >= offsetof(swml_api, port_fields) + sizeof(void*) && (api)->port_info && (api)->port_ranges && (api)->port_fields)
 #define SWML_API_HAS_HOST_INFO(api) ((api) && (api)->size >= offsetof(swml_api, host_info) + sizeof(void*) && (api)->host_info)
 #define SWML_API_HAS_UNHOOK(api) ((api) && (api)->size >= offsetof(swml_api, unhook) + sizeof(void*) && (api)->unhook)
+#define SWML_API_HAS_HOOK_YIELDING(api) ((api) && (api)->size >= offsetof(swml_api, hook_yielding) + sizeof(void*) && (api)->hook_yielding)
 #define SWML_API_HAS_SESSION_RULES(api) ((api) && (api)->size >= offsetof(swml_api, session_rules) + sizeof(void*) && (api)->session_rules)
 #define SWML_HOST_INFO_V1_SIZE ((uint32_t)(offsetof(swml_host_info, flags) + sizeof(uint32_t)))
 static inline void swml_report_fault(const swml_api* api, swml_mod* mod) {

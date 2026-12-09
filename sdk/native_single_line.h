@@ -1,6 +1,8 @@
 #pragma once
 // Keep native simple editors (save name, search, etc.) single-line. The native
 // value, filters and editing callbacks stay in place; only presentation changes.
+// Builds before game 1.15.28 only: from 1.15.28 the game keeps these boxes on one line itself and prepare() hooks
+// nothing (see native_text_fields.h).
 #include "native_text_fields.h"
 #include "text_viewport.h"
 #include <unordered_map>
@@ -49,6 +51,7 @@ struct Bindings {
     bool active = false;
     Log log = nullptr;
     std::unordered_map<void*, State> states;
+    bool native = false; // the game scrolls simple boxes itself (1.15.28 family): prepare() hooked nothing
 };
 inline Bindings& bindings() { static Bindings b; return b; }
 
@@ -262,6 +265,14 @@ inline void* base_destroy(void* p, uint64_t flags) {
 }
 inline bool prepare(float font_scale, std::map<std::string, uintptr_t> functions) {
     auto& b = bindings();
+    // Game 1.15.28 and later keep simple edit boxes on one line themselves (visible range around the caret, text and
+    // caret inside the box): nothing to draw here, so nothing is hooked and native drawing stays the game's. The text
+    // size reaches those boxes through install() (the edit box content init).
+    if (detail::scrolling_family(functions)) {
+        b.font_scale = font_scale;
+        b.native = true;
+        return true;
+    }
     b.table = native_find_vtable("editbox_content@c_ui_element_editbox");
     b.base_table = native_find_vtable("mm_ui_element_editbox");
     if (!b.table || !b.base_table) return false;

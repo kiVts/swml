@@ -126,6 +126,7 @@ std::atomic<int> g_hooks_made{0};  // hooks this mod placed (a part that fails a
 // code its server's port data doesn't map can take them off again (swml_api unhook) instead of leaving them half-done.
 DWORD g_part_thread = 0;
 std::vector<void*> g_part_hooks;
+const char* g_part_name = nullptr; // the part being installed (its yielding hooks are one group, see hook_address_yielding)
 void note_part_hook(void* target)
 {
     if (target && g_part_thread == GetCurrentThreadId()) g_part_hooks.push_back(target);
@@ -192,6 +193,7 @@ const swml_port_info* core_port()
     static const bool ok = [] {
         if (!SWML_API_HAS_PORT(g_api)) return false;
         info.size = sizeof(info);
+        info.contract_build = kGameContractBuild; // a core newer than this SDK's contract refuses (see swml_api.h)
         return g_api->port_info(&info) && info.original_build == kPortFromBuild;
     }();
     return ok ? &info : nullptr;
@@ -359,6 +361,23 @@ bool game_build_matches()
     return g_api->game_build_known() && game_build() == kOriginalBuild;
 }
 
+bool game_code_unpatched(uintptr_t live, size_t n)
+{
+    const uintptr_t base = game_base(), pristine = signature_image();
+    if (!base || !live || live < base) return false;
+    if (pristine == base) return true; // signature_image() fell back to the live image (logged there)
+    return memcmp(reinterpret_cast<const void*>(live), reinterpret_cast<const void*>(pristine + (live - base)), n) == 0;
+}
+
+bool game_changed_since(uint32_t since, const char* what)
+{
+    if (game_build() < since) return false;
+    if (g_port_misses.fetch_add(1) < 20)
+        swlog("PORT: %s: the game changed it in build %08x (running %08x); off until reworked for it", what ? what : "part",
+              since, game_build());
+    return true;
+}
+
 void mod_ported_to(uint32_t build_timestamp)
 {
     g_ported_to = build_timestamp;
@@ -518,6 +537,31 @@ bool hook_address(uintptr_t target, void* detour, void** original)
     return true;
 }
 
+HookYield hook_address_yielding(uintptr_t target, void* detour, void** original)
+{
+    if (!SWML_API_HAS_HOOK_YIELDING(g_api)) return hook_address(target, detour, original) ? HookYield::hooked : HookYield::failed;
+    // The part's name is the group: when one of its yielding hooks has to step aside later (another mod hooks the
+    // same function after it), the core takes all of them off, so a fix made of several hooks never runs half.
+    char what[160];
+    uintptr_t ghidra = game_ghidra(target);
+    const unsigned long long key = ghidra ? ghidra : target - game_base() + kGhidraImageBase;
+    if (g_part_name && g_part_thread == GetCurrentThreadId()) snprintf(what, sizeof(what), "%s", g_part_name);
+    else snprintf(what, sizeof(what), "%llx", key);
+    const int r = g_api->hook_yielding(g_mod, reinterpret_cast<void*>(target), detour, original, what);
+    if (r == 2) return HookYield::stepped_aside;
+    if (r != 1) return HookYield::failed;
+    g_hooks_made.fetch_add(1);
+    note_part_hook(reinterpret_cast<void*>(target));
+    return HookYield::hooked;
+}
+
+bool unhook_address(uintptr_t target)
+{
+    if (!SWML_API_HAS_UNHOOK(g_api)) return false;
+    g_api->unhook(g_mod, reinterpret_cast<void*>(target));
+    return true;
+}
+
 bool hook_game(uintptr_t ghidra_address, void* detour, void** original)
 {
     if (!game_build_matches()) {
@@ -563,7 +607,9 @@ extern "C" __declspec(dllexport) int swml_mod_init(const swml_api* api, swml_mod
         int misses = g_port_misses.load(), hooks = g_hooks_made.load();
         g_part_hooks.clear();
         g_part_thread = GetCurrentThreadId();
+        g_part_name = h.name;
         InstallResult r = run_install(h.install);
+        g_part_name = nullptr;
         g_part_thread = 0;
         bool missed = g_port_misses.load() != misses;
         // On a dedicated server the loader's server port data maps only the game code it could prove the same as the
