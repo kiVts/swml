@@ -1,3 +1,5 @@
+4.9.1: Stormworks v1.15.32 port data and text field contracts for client and server.
+
 4.9.0: Stormworks v1.15.28 port data; fixes step aside for mods hooking the same code.
 
 4.8.5: Mod keybinds and settings in the game's menus; HUD notifications and hide requests.

@@ -301,8 +301,18 @@ inline bool resolve_family(const NativeTextFieldSignature* signatures, size_t co
     }
     return true;
 }
+// Game 1.15.32's visible-range update, which checks the edit box's font before measuring (the 1.15.32 family of the
+// scrolling text boxes; the rest of it is the 1.15.28 family).
+inline bool game_checks_font() {
+    for (const auto& sig : kNativeTextFieldSignatures1532)
+        if (!strcmp(sig.name, "visible_update")) return native_find_pattern(sig.scan) != 0;
+    return false;
+}
 inline bool resolve_contracts(std::map<std::string, uintptr_t>& functions) {
     unavailable_reason() = nullptr;
+    if (game_scrolls_text_boxes() && game_checks_font())
+        return resolve_family(kNativeTextFieldSignatures1532, std::size(kNativeTextFieldSignatures1532),
+                              kNativeTextFieldCalls1532, std::size(kNativeTextFieldCalls1532), functions);
     if (game_scrolls_text_boxes())
         return resolve_family(kNativeTextFieldSignatures1528, std::size(kNativeTextFieldSignatures1528),
                               kNativeTextFieldCalls1528, std::size(kNativeTextFieldCalls1528), functions);
