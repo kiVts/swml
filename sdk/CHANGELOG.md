@@ -1,3 +1,5 @@
+5.0.1: Stormworks v1.15.33 port data, safer mid-function patches, and a mod template.
+
 5.0.0: More game addresses, and docs on how mod settings show as dropdowns.
 
 4.9.1: Stormworks v1.15.32 port data and text field contracts for client and server.

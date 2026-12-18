@@ -1,50 +1,75 @@
 # SWML SDK
 
-`runtime_status` takes a `swml_runtime_status` with `size = sizeof(status)` and
-returns a lock-free snapshot. Wait for `ready` before displaying `loaded_mods`.
-The count includes operational DLL and data-only mods, including the status mod
-itself, and excludes disabled or failed mods. `fault_found` stays set until the
-process restarts. Load/install failures, partial installs, caught callback faults,
-structured ERROR logs and explicit `report_fault(owner)` reports set it. It is
-a report of detected failures, not a guarantee that the game has no other faults.
+The SWML SDK is the C API, C++ helpers and CMake function that native Stormworks mods are built with. It targets
+Windows x64 with MSVC (Visual Studio 2022), like the loader. It is this project's SDK, not an official Stormworks SDK.
 
-`ui_watch_rect` has the same lifecycle as `ui_watch`, with an optional copied,
-exact-match root rectangle filter. Filtering happens before allocating native UI
-handles, so watching a common container class does not consume handles for every
-unrelated screen. A null filter behaves like `ui_watch`.
+## Start a mod
 
-Native buttons now resize their background geometry through the game's size
-method. Require `SWML_V3_CAP_UI_BUTTON_RESIZE` when fitting dynamic backgrounds.
+Start from the [SWML mod template](https://github.com/kiVts/swml-mod-template): click **Use this template** on GitHub
+(or download it), set your mod's id in `mod.ini`, and build:
 
-Native labels can opt into measured wrapped height with a creation height of
-zero; require `SWML_V3_CAP_UI_TEXT_AUTO_HEIGHT`. Nonzero heights retain their
-existing behavior. See [native label sizing](V3.md#resizing-panels-after-editing-text).
+```powershell
+cmake -B build -A x64
+cmake --build build --config Release
+```
 
-SDK adds a compatible C API, C++ helpers, a standalone build workflow and shared runtime services for native Stormworks mods. It targets Windows x64/MSVC, like the existing loader. It is this project's SDK, not an official Stormworks SDK.
+The template downloads this SDK at a release tag (`sdk-vX.Y.Z`) the first time it configures. To build against a
+local copy instead, pass `-DSWML_SDK_DIR=path/to/swml/sdk`. The build leaves a ready-to-add mod in `build/mod/`:
+the folder and a `.zip`. Add it in the SWML window with **Add mod...** and restart the game; a running game doesn't
+reload a rebuilt DLL. The [template's README](https://github.com/kiVts/swml-mod-template#readme) covers `mod.ini`,
+logs, and what the community build expects.
 
-## History
+To have a mod listed in the launcher's Community tab, see
+[Publishing a mod on SWML](https://github.com/kiVts/swml-mod-submissions/blob/main/MOD_PUBLISHING_REQUIREMENTS.md).
+SWML builds listed mods from their source with the same compiler settings as the template.
 
-`native_draw.h` (source-level, C ABI unchanged) draws through the game's own line primitive in its flight pass and
-editor marker helper, found by run-time signature and failing closed. Prefer it, with native labels for text, over
-`gl_overlay.h`.
+Without the template, any CMake project can use the SDK:
+
+```cmake
+cmake_minimum_required(VERSION 3.24)
+project(my_mod LANGUAGES C CXX)
+add_subdirectory(path/to/swml/sdk swml_sdk)   # defines swml_add_mod()
+swml_add_mod(my_mod SOURCES src/main.cpp)
+```
+
+`swml_add_mod` builds a DLL with the SDK's compiler settings (C++ 20, `/W4 /permissive- /utf-8`, static runtime) and links
+the SDK into it.
+
+## Guides
+
+| Guide | What it covers |
+|---|---|
+| This page | The core API: lifecycle, events, tasks, services, settings, storage, multiplayer messages, native discovery |
+| [V3.md](V3.md) | Native game UI (the game's own panels, labels and buttons), commands, logging, writable settings, dependencies |
+| [V4.md](V4.md) | Settings schemas, input actions and keybinds, translations, content catalogues, native controls, world context |
+| [CHANGELOG.md](CHANGELOG.md) | One line per SDK release |
 
 ## What is implemented
 
-## Create and build a mod
+| Area | SDK support |
+|---|---|
+| Compatibility | Size-checked API tables and capability bits: mods built on an older SDK keep running on newer SWML. |
+| Lifecycle | Callback-only mods; `swml.mods.ready`; automatic removal of failed-mod subscriptions, tasks, services and queued work. |
+| Scheduling | Game/render lanes, copied task input, deferred execution, delays, repeating timers, explicit cancellation and bounded queues. |
+| Events | Namespaced, copied, deferred mod events; built-in game/render events; owner-scoped cancellation. |
+| Mod interoperability | Namespaced version/size-checked service tables; no private globals or hard-linked mod DLLs needed. |
+| Settings | UTF-16 INI reads; C++ boolean, bounded integer and finite numeric helpers. |
+| Persistence | Bounded mod-local blobs with flush-and-replace writes, size probes and constrained filenames. |
+| Multiplayer | Negotiated session-scoped peers, namespaced reliable Steam messages, copied game-lane delivery and send results. Network Fixes provides the transport. |
+| Native discovery | Byte-pattern scanning, class lookup by type name and function bounds; game addresses that follow game updates. |
+| Diagnostics | Capability bits, registration/queue/callback statistics, explicit errors and isolated failing callbacks. |
+| Authoring | Standalone CMake SDK with `swml_add_mod`, and the mod template. |
 
-From the repository root:
+The SDK does not pretend that generic material registration, atomic native editor billing, coordinated world saving
+or arbitrary game-object manipulation exist. A service for one of them is reported as unavailable until a mod or SWML
+provides it. Mod-local blob storage is not an atomic transaction with a Stormworks world save.
 
-```powershell
-python swml/tools/new_mod.py my_mod --output my_mod
-cmake -S my_mod -B my_mod/build -G "Visual Studio 17 2022" -A x64
-cmake --build my_mod/build --config Release -- /m:1 /nodeReuse:false
-```
+## Compatibility
 
-In a packaged SDK, use `tools/new_mod.py` at the archive root. The generated project points at that SDK, and accepts `-DSWML_SDK_DIR=...` if it moves. It builds only the SDK libraries and your mod; it does not fetch MinHook/libdeflate or rebuild the loader.
-
-The generated `build/Release/` contains the DLL, `mod.ini` and `settings.default.ini`. Put them in a loader mod directory matching the mod ID. New example/generated mods are disabled by default. The generator refuses to overwrite an existing path. Mods needing networking must be installed on both communicating machines with a compatible core and NetworkFixes transport.
-
-The package's `runtime/` tree mirrors the loader root: `swml_core.dll` and `mods/network_fixes/` with the matching DLL, version manifest and guide. Preserve user settings and enabled-state configuration when copying those runtime files. Restart the game after updating; replacing a file does not upgrade an already loaded DLL. The SDK package is not a standalone game launcher: retain your existing SWML installation.
+Mods built with an older SDK keep working on newer SWML without being rebuilt: existing API tables, their layouts and
+their behaviour don't change, and new functions are appended behind a size or capability check. A mod built with a
+newer SDK can still load on an older SWML as long as it checks for what it uses (see below) and the mod.ini `api`
+value isn't higher than that SWML's core API.
 
 ## Minimal C++ mod
 
@@ -66,9 +91,11 @@ ModSetup registration{setup};
 
 The SDK exports `swml_mod_init` and runs the registered setup functions. A mod no longer needs to manufacture a private hook just to stay loaded. Existing `HookRegistrar`, `hook_game`, `hook_address`, `present_add_callback`, logging and overlay helpers remain available.
 
-## ABI and capabilities
+## API tables and capabilities
 
-A binary continues using that prefix on a core. Newly compiled -style mods can run on a core when they require no services. A mod requiring should fail with a clear status when `swml_get_v2` returns null. Version/size checks are part of the contract, not optional boilerplate.
+Include `swml_v2.h` for the C interface or `sdk_v2.hpp` for convenience helpers. Obtain the extension with `swml_get_v2(api)` or `swml2::api()`. Never read `api->v2` before checking the original table's size. `SWML_API_V1_SIZE` is the frozen prefix size; on Windows x64 it is 104 bytes. The v2 pointer is appended after it.
+
+A v1 binary continues using that prefix on a v2 core. Newly compiled v1-style mods can run on a v1 core when they require no v2 services. A mod requiring v2 should fail with a clear status when `swml_get_v2` returns null. Version/size checks are part of the contract, not optional boilerplate.
 
 `capabilities()` reports available core facilities. In particular, game-loop and render bits depend on successfully installed native hooks. The network bit means at least one compatible transport peer is currently registered; it does not identify the host or grant authority over the world. Network-capable mods should wait for peers rather than require that bit during startup.
 
@@ -78,7 +105,7 @@ A binary continues using that prefix on a core. Newly compiled -style mods can r
 |---|---|---|
 | `swml.mods.ready` | Game | None; once after all mods initialize. |
 | `swml.loop.begin` | Game | None. |
-| `swml.loop.end` | Game | `double` measured tick milliseconds. |
+| `swml.loop.end` | Game | `double` tick duration in milliseconds. |
 | `swml.render.present` | Render | `void*` HDC; before SwapBuffers, GL context current. |
 | `swml.render.frame` | Render | `double` frame milliseconds. |
 | `<id>.net.result` | Game | `swml_network_result`. |
@@ -96,7 +123,7 @@ swml_result result = swml2::emit("my_mod.changed", &value, sizeof(value));
 
 Custom events are copied and queued to the game lane. They are not synchronous or latched; an event with no subscribers is discarded successfully. A callback's event/topic/sender/data pointers expire when it returns. Put stable IDs and serialized values in payloads, not unowned pointers to native objects. Custom local events and network messages should use different topic names because their payload envelopes differ.
 
-Callbacks may register/cancel work without holding a core callback-list lock. Built-in listeners run synchronously at their native hook; custom event fanout runs during the bounded game pump. A C++ exception or hardware fault in a callback disables that registration and increments diagnostics. This contains a callback failure; it cannot roll back native state already changed by the callback.
+Callbacks may register/cancel work without holding a core callback-list lock. Built-in listeners run synchronously at their native hook; custom event fanout runs during the bounded game pump. A C++ exception or hardware fault in a v2 callback disables that registration and increments diagnostics. This contains a callback failure; it cannot roll back native state already changed by the callback.
 
 Lane ownership does not make every native write safe. Physics/editing can have worker jobs outstanding. Use the game's verified event/fence boundary for actual object mutation, and immutable snapshots for UI.
 
@@ -105,7 +132,7 @@ Lane ownership does not make every native write safe. Physics/editing can have w
 ```cpp
 swml_handle timer = 0;
 swml2::task(SWML_LANE_GAME, callback, context, timer, 1000, 5000);
-// First run after at least 1 s; repeat with at least 5 s between completed runs.
+// Runs after at least 1 s, then again at least 5 s after each run completes.
 ```
 
 Tasks are deferred to the selected lane; no SDK worker thread is created. Task input bytes are copied. Time is monotonic **wall time**, not simulated world time. Pausing, loading and time acceleration therefore need explicit handling for gameplay timers. Timers skip missed intervals, avoiding catch-up storms. Repeating work is scheduled from completion time and may drift; it is not a fixed-step physics clock.
@@ -156,6 +183,8 @@ Storage calls perform synchronous IO. Call them on a suitable worker with copied
 
 The core owns the application queue. NetworkFixes remains the only receiver of Steam channel 11, extending its existing `SWRD` envelope with types 12 (SDK capability) and 13 (SDK payload). Other mods never poll that channel. Vanilla game packets and existing redundancy message types are unchanged.
 
+Both peers advertise wire version 1. Only peers with recent native game traffic and fresh matching capabilities register with the SDK. Peer identities include a local session generation; disconnect/reconnect invalidates previously enumerated endpoints. The provider can coexist with a v1 core, in which case SDK messaging stays off.
+
 ```cpp
 std::vector<swml_peer> peers;
 if (swml2::peers(peers) == SWML_OK) {
@@ -168,13 +197,13 @@ if (swml2::peers(peers) == SWML_OK) {
 
 Subscribe to `my_mod.command` to receive `swml_network_message`. Check `event->data_size` before reading its header, then verify `message.data_size` against the available bytes. The peer is supplied by the authenticated transport identity, not an application field supplied by the sender. Your payload is at `message.data`. Payload limit is 896 bytes; larger transfers need application chunking with explicit bounds and acknowledgement.
 
-`network_send(OK)` means queued locally. `<id>.net.result` reports whether Steam accepted it or the endpoint/send failed. This is **not** confirmation that the remote application executed an operation. Steam reliable delivery does not replace operation IDs, world/rules handshakes, host validation, application acknowledgements, timeout/retry and idempotency. Queue saturation can reject receive delivery; the receiver records this in rejected statistics, and critical applications must retry unacknowledged operations. Core lifecycle and transport-result topics cannot be injected by remote packets.
+`network_send(OK)` means queued locally. `<id>.net.result` reports whether Steam accepted it or the endpoint/send failed. This is **not** confirmation that the remote application executed an operation. Steam reliable delivery does not replace operation IDs, world/rules handshakes, host checks, application acknowledgements, timeout/retry and idempotency. Queue saturation can reject receive delivery; the receiver records this in rejected statistics, and critical applications must retry unacknowledged operations. Core lifecycle and transport-result topics cannot be injected by remote packets.
 
 Network IO is performed on the existing network thread; received callbacks run on the game lane. Queue/provider ownership prevents mods from stealing messages, but a native mod is still trusted code. The transport does not decide host/client roles or provide automatic host migration. Live two-machine behavior must be validated for each gameplay protocol.
 
 ## Native hooks and discovery
 
-The original mapped/signature-checked `game_live`, `game_ptr`, `hook_game` and `game_live_native` helpers remain the preferred path for audited repository addresses. Follow the repository address rules; do not introduce raw executable-base offsets.
+`game.h` reaches game code through the SDK's game tables: `game_live`, `game_ptr` and `hook_game` take a game address and find it in the running build by signature, and return 0 when it can't be found there (switch that part of the mod off then). Don't compute addresses from the executable's base yourself: such an address breaks with the next game update.
 
 For reusable dynamic discovery, include `resolve.h`:
 
@@ -187,29 +216,12 @@ bool bounded = native_function_bounds(match, &begin, &end);
 
 The example pattern/class are illustrative, not verified game integration points. Pattern lookup accepts up to 512 bytes and returns zero for malformed, missing or ambiguous matches. Scanning is restricted to `.text`, `.rdata` or `.data` in the current executable. It scans the live image: earlier detours may hide a pattern. Do it at initialization/feature activation, never every tick.
 
+`native_find_vtable` finds a class's primary MSVC virtual function table by its type name. Function bounds come from unwind data; leaf functions can legitimately have none. Neither a matching pattern nor a found class proves structure offsets or a function's signature: check those separately before hooking or dereferencing.
+
 ## Limits and performance
 
-Current limits are 2,048 registrations globally, 256 per mod, 1,024 queued custom events, 8 MiB copied task/event input, 256 pending outgoing network messages, 64 registered peers, 256 services, and 64 KiB local payloads. Network payloads have their smaller bound. Input validation and queue saturation return explicit result codes.
+Current limits are 2,048 registrations globally, 256 per mod, 1,024 queued custom events, 8 MiB copied task/event input, 256 pending outgoing network messages, 64 registered peers, 256 services, and 64 KiB local payloads. Network payloads have their smaller bound. Invalid input and full queues return explicit result codes.
 
-Each lane pump processes at most 64 queued operations and checks a 2 ms budget between operations. Broadcast fanout and individual callbacks cannot be preempted; this is not a hard frame-time guarantee. Built-in callbacks also run synchronously. Keep all callbacks short and profile real workloads. Cancelled/finished tasks and old callback snapshots are reclaimed instead of leaking on every registration change.
+Each lane pump processes at most 64 queued operations and checks a 2 ms budget between operations. Broadcast fanout and individual callbacks cannot be preempted; this is not a hard frame-time guarantee. Built-in callbacks also run synchronously. Keep all callbacks short and profile real workloads. Cancelled/finished tasks and old v1 callback snapshots are reclaimed instead of leaking on every registration change.
 
 `stats()` reports current registrations, queue sizes/bytes and cumulative callbacks/rejections/failures. These are core-wide diagnostics, not per-feature CPU measurements.
-
-## Build, package and validation
-
-```powershell
-cmake -S swml -B swml/build -DSWML_SDK_TESTS=ON
-cmake --build swml/build --config Release -- /m:1 /nodeReuse:false
-ctest --test-dir swml/build -C Release --output-on-failure
-python swml/tools/package_sdk.py
-```
-
-The package contains SDK sources/headers, the generator, example, matching runtime DLLs and SHA-256 manifest. `--source-only` omits DLLs. Standalone generated builds are an additional smoke check.
-
-## Building from this repository
-
-`port_table.h` and `port_sigs.h` are generated per game build and aren't in this repository. Point the build at them:
-
-```
-cmake -B build -A x64 -DSWML_GAME_DATA_DIR=path/to/generated/headers
-```
